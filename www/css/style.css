@@ -10335,10 +10335,13 @@ body.drawer-open-lock {
 #view-tools {
   position: relative;
   width: 100%;
+  min-height: calc(100dvh - var(--nav-height, 65px) - 24px);
 }
 
 #view-tools.active {
   display: block !important;
+  visibility: visible !important;
+  opacity: 1 !important;
 }
 
 .tools-main-panel {
@@ -10346,6 +10349,8 @@ body.drawer-open-lock {
   flex-direction: column;
   gap: 16px;
   width: 100%;
+  visibility: visible;
+  opacity: 1;
 }
 
 .tools-main-panel[hidden],
@@ -10358,14 +10363,20 @@ body.drawer-open-lock {
 #view-tools .tools-subpage {
   display: none;
   width: 100%;
+  min-height: 200px;
+  box-sizing: border-box;
 }
 
-#view-tools .tools-subpage.active,
-#view-tools .tools-subpage[style*="display: flex"],
-#view-tools .tools-subpage[style*="display:flex"] {
+#view-tools .tools-subpage.active:not([hidden]),
+#view-tools .tools-subpage[style*="display: flex"]:not([hidden]),
+#view-tools .tools-subpage[style*="display:flex"]:not([hidden]),
+#view-tools .tools-subpage[style*="display: block"]:not([hidden]),
+#view-tools .tools-subpage[style*="display:block"]:not([hidden]) {
   display: flex !important;
+  flex-direction: column !important;
   visibility: visible !important;
   opacity: 1 !important;
+  height: auto !important;
 }
 
 #view-tools .tools-subpage[hidden],

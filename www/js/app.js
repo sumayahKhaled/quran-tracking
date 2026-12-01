@@ -2602,6 +2602,13 @@
   window.showToast = showToast;
 
   function showToolsSubpage(subpageId) {
+    const toolsView = document.getElementById('view-tools');
+    if (toolsView) {
+      toolsView.removeAttribute('hidden');
+      toolsView.classList.remove('hidden', 'd-none');
+      toolsView.classList.add('active');
+      toolsView.style.display = 'block';
+    }
     const toolsMain = document.getElementById('toolsMainPanel');
     if (toolsMain) {
       toolsMain.style.display = 'none';
@@ -2616,13 +2623,22 @@
     const target = document.getElementById(subpageId);
     if (target) {
       target.removeAttribute('hidden');
+      target.classList.remove('hidden', 'd-none');
       target.classList.add('active');
       target.style.display = 'flex';
+      target.style.visibility = 'visible';
+      target.style.opacity = '1';
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { }
   }
 
   function hideToolsSubpages() {
+    const toolsView = document.getElementById('view-tools');
+    if (toolsView && toolsView.classList.contains('active')) {
+      toolsView.removeAttribute('hidden');
+      toolsView.classList.remove('hidden', 'd-none');
+      toolsView.style.display = 'block';
+    }
     const subpages = document.querySelectorAll('#view-tools .tools-subpage');
     subpages.forEach(sp => {
       sp.style.display = 'none';
@@ -2634,8 +2650,10 @@
       toolsMain.removeAttribute('hidden');
       toolsMain.classList.remove('hidden', 'd-none');
       toolsMain.style.display = 'flex';
+      toolsMain.style.visibility = 'visible';
+      toolsMain.style.opacity = '1';
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { }
   }
 
   function ensureToolsViewVisible() {
@@ -2648,7 +2666,7 @@
     const subpages = document.querySelectorAll('#view-tools .tools-subpage');
     let hasVisibleSubpage = false;
     subpages.forEach(sp => {
-      if (!sp.hasAttribute('hidden') && sp.style.display !== 'none' && sp.style.display !== '') {
+      if (!sp.hasAttribute('hidden') && (sp.classList.contains('active') || (sp.style.display !== 'none' && sp.style.display !== ''))) {
         hasVisibleSubpage = true;
       }
     });
@@ -2928,10 +2946,15 @@
         triggerHaptic(20);
         transitionToTathbeetStage();
         const currentSurah = AppState.surahConfig ? AppState.surahConfig.name : '';
-        const found = (typeof QURAN_SURAHS !== 'undefined') ? QURAN_SURAHS.find(s => s.name === currentSurah) : null;
+        const list = (typeof window !== 'undefined' && window.QURAN_SURAHS) || (typeof QURAN_SURAHS !== 'undefined' ? QURAN_SURAHS : []);
+        const found = list.find(s => s.name === currentSurah);
         const surahId = found ? found.id : 8;
         if (typeof window.openQuarterConsolidation === 'function') {
-          window.openQuarterConsolidation(surahId);
+          window.openQuarterConsolidation(surahId, { fromHome: true });
+        } else {
+          const navToolsBtn = document.querySelector('.nav-item-btn[data-tab="view-tools"]');
+          if (navToolsBtn) navToolsBtn.click();
+          if (typeof showToolsSubpage === 'function') showToolsSubpage('quarterConsolidationSubpage');
         }
       });
     }
@@ -2941,16 +2964,17 @@
       btnOpenTathbeetCardPage.addEventListener('click', () => {
         triggerHaptic(20);
         const tName = getActiveTathbeetSurahName();
-        if (!tName) {
-          if (typeof window.openQuarterConsolidation === 'function') {
-            window.openQuarterConsolidation(null);
-          }
-          return;
+        let surahId = parseInt(btnOpenTathbeetCardPage.dataset.surahId, 10) || 0;
+        if (!surahId && tName) {
+          const tProg = getSurahTathbeetProgress(tName);
+          surahId = (tProg && tProg.surahId) || 0;
         }
-        const tProg = getSurahTathbeetProgress(tName);
-        const surahId = parseInt(btnOpenTathbeetCardPage.dataset.surahId, 10) || tProg.surahId || 1;
         if (typeof window.openQuarterConsolidation === 'function') {
-          window.openQuarterConsolidation(surahId);
+          window.openQuarterConsolidation(tName ? (surahId || null) : null, { fromHome: true });
+        } else {
+          const navToolsBtn = document.querySelector('.nav-item-btn[data-tab="view-tools"]');
+          if (navToolsBtn) navToolsBtn.click();
+          if (typeof showToolsSubpage === 'function') showToolsSubpage('quarterConsolidationSubpage');
         }
       });
     }

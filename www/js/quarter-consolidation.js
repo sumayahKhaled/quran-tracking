@@ -17,6 +17,45 @@ function getLocalDateISO(d = new Date()) {
   let fromAyahVal = 1;
   let toAyahVal = 129;
   let quartersData = [];
+  let returnToHomeOnBack = false;
+
+  // تعبئة قائمة السور في النطاق الخارجي للوحدة لضمان إتاحتها لكل الدوال في strict mode
+  function populateQuarterSurahSelect() {
+    const surahSelect = document.getElementById('quarterSurahSelect');
+    const surahsList = window.QURAN_SURAHS || (typeof QURAN_SURAHS !== 'undefined' ? QURAN_SURAHS : []);
+    if (!surahSelect || surahSelect.children.length > 0 || !surahsList.length) return;
+
+    surahsList.forEach(s => {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      opt.textContent = `${s.id}. سورة ${s.name} (${s.verses} آية - ${s.type})`;
+      opt.dataset.verses = s.verses;
+      opt.dataset.name = s.name;
+      surahSelect.appendChild(opt);
+    });
+
+    // تحديد السورة الافتراضية من التثبيت النشط أو السورة السابقة
+    let defId = '1';
+    const activeTathbeetName = localStorage.getItem('seraj_active_tathbeet_surah') ||
+      (window.AppState && window.AppState.tathbeetState && window.AppState.tathbeetState.activeSurah);
+    let found = null;
+    if (activeTathbeetName) {
+      const clean = String(activeTathbeetName).replace(/^سورة\s+/, '').trim();
+      found = surahsList.find(s => s.name === clean);
+    }
+    if (!found && window.AppState && window.AppState.surahConfig) {
+      const prevName = window.AppState.surahConfig.previousSurah;
+      const curName = window.AppState.surahConfig.name;
+      if (prevName) {
+        found = surahsList.find(s => s.name === prevName);
+      }
+      if (!found && curName) {
+        found = surahsList.find(s => s.name === curName);
+      }
+    }
+    if (found) defId = String(found.id);
+    surahSelect.value = defId;
+  }
 
   // تهيئة عناصر واجهة التثبيت بالأرباع
   function initQuarterConsolidationModule() {
@@ -33,17 +72,8 @@ function getLocalDateISO(d = new Date()) {
       // 1. التنقل بين لوحة الأدوات وصفحة التثبيت بالأرباع
       if (cardOpen) {
         cardOpen.addEventListener('click', () => {
+          returnToHomeOnBack = false;
           if (typeof window.triggerHaptic === 'function') window.triggerHaptic(20);
-          if (typeof window.showToolsSubpage === 'function') {
-            window.showToolsSubpage('quarterConsolidationSubpage');
-          } else {
-            if (mainPanel) mainPanel.style.display = 'none';
-            if (subpage) {
-              subpage.removeAttribute('hidden');
-              subpage.style.display = 'flex';
-              window.scrollTo({ top: 0, behavior: 'smooth' });
-            }
-          }
           try {
             populateQuarterSurahSelect();
             // ضبط التواريخ الافتراضية للبداية والنهاية
@@ -60,6 +90,20 @@ function getLocalDateISO(d = new Date()) {
           } catch (err) {
             console.error('Error opening quarter consolidation subpage:', err);
           }
+          if (typeof window.showToolsSubpage === 'function') {
+            window.showToolsSubpage('quarterConsolidationSubpage');
+          } else {
+            if (mainPanel) {
+              mainPanel.style.display = 'none';
+              mainPanel.setAttribute('hidden', '');
+            }
+            if (subpage) {
+              subpage.removeAttribute('hidden');
+              subpage.classList.add('active');
+              subpage.style.display = 'flex';
+              try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { }
+            }
+          }
         });
       }
 
@@ -72,48 +116,36 @@ function getLocalDateISO(d = new Date()) {
             if (subpage) {
               subpage.style.display = 'none';
               subpage.setAttribute('hidden', '');
+              subpage.classList.remove('active');
             }
             if (mainPanel) {
               mainPanel.removeAttribute('hidden');
               mainPanel.style.display = 'flex';
-              window.scrollTo({ top: 0, behavior: 'smooth' });
             }
+          }
+          if (returnToHomeOnBack) {
+            returnToHomeOnBack = false;
+            const navHomeBtn = document.querySelector('.nav-item-btn[data-tab="view-home"]');
+            if (navHomeBtn) {
+              navHomeBtn.click();
+            } else {
+              const viewTools = document.getElementById('view-tools');
+              const viewHome = document.getElementById('view-home');
+              if (viewTools) {
+                viewTools.classList.remove('active');
+                viewTools.style.display = 'none';
+                viewTools.setAttribute('hidden', '');
+              }
+              if (viewHome) {
+                viewHome.removeAttribute('hidden');
+                viewHome.classList.add('active');
+                viewHome.style.display = 'block';
+              }
+            }
+          } else {
+            try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { }
           }
         });
-      }
-
-      // 2. تعبئة قائمة السور
-      function populateQuarterSurahSelect() {
-        if (!surahSelect || surahSelect.children.length > 0) return;
-        if (window.QURAN_SURAHS) {
-          window.QURAN_SURAHS.forEach(s => {
-            const opt = document.createElement('option');
-            opt.value = s.id;
-            opt.textContent = `${s.id}. سورة ${s.name} (${s.verses} آية - ${s.type})`;
-            opt.dataset.verses = s.verses;
-            opt.dataset.name = s.name;
-            surahSelect.appendChild(opt);
-          });
-          // تحديد السورة الافتراضية من التثبيت النشط أو السورة السابقة
-          let defId = '1';
-          const activeTathbeetName = localStorage.getItem('seraj_active_tathbeet_surah');
-          let found = null;
-          if (activeTathbeetName) {
-            found = window.QURAN_SURAHS.find(s => s.name === activeTathbeetName);
-          }
-          if (!found && window.AppState && window.AppState.surahConfig) {
-            const prevName = window.AppState.surahConfig.previousSurah;
-            const curName = window.AppState.surahConfig.name;
-            if (prevName) {
-              found = window.QURAN_SURAHS.find(s => s.name === prevName);
-            }
-            if (!found && curName) {
-              found = window.QURAN_SURAHS.find(s => s.name === curName);
-            }
-          }
-          if (found) defId = String(found.id);
-          surahSelect.value = defId;
-        }
       }
 
       if (surahSelect) {
@@ -854,44 +886,88 @@ function getLocalDateISO(d = new Date()) {
     }
   }
 
-  // تصدير الدالة العامة لفتح صفحة التثبيت مباشرة من أي مكان (مثلاً عند إتمام السورة)
-  // تصدير الدالة العامة لفتح صفحة التثبيت مباشرة من أي مكان (مثلاً عند إتمام السورة)
-  window.openQuarterConsolidation = function (surahId) {
-    // 1. الانتقال إلى تبويب أدوات في الشريط السفلي
+  // تصدير الدالة العامة لفتح صفحة التثبيت مباشرة من أي مكان (مثلاً عند إتمام السورة أو من بطاقة التثبيت)
+  window.openQuarterConsolidation = function (surahId, opts) {
+    returnToHomeOnBack = Boolean(opts && opts.fromHome);
+
+    // 1. الانتقال إلى تبويب أدوات في الشريط السفلي (قد يستدعي hideToolsSubpages لذا نُظهر التثبيت بعده)
     const navToolsBtn = document.querySelector('.nav-item-btn[data-tab="view-tools"]');
-    if (navToolsBtn) navToolsBtn.click();
-
-    // 2. تفعيل التبويب وإخفاء باقي الواجهات
-    document.querySelectorAll('.main-view-section').forEach(sec => sec.classList.remove('active'));
-    const viewTools = document.getElementById('view-tools');
-    if (viewTools) viewTools.classList.add('active');
-
-    // 3. فتح شاشة التثبيت بالأرباع مباشرة وإخفاء لوحة الأدوات الرئيسية
-    const mainPanel = document.getElementById('toolsMainPanel');
-    const subpage = document.getElementById('quarterConsolidationSubpage');
-    if (mainPanel) mainPanel.style.display = 'none';
-    if (subpage) {
-      subpage.style.display = 'flex';
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (navToolsBtn) {
+      navToolsBtn.click();
+    } else {
+      document.querySelectorAll('.main-view-section').forEach(sec => {
+        sec.classList.remove('active');
+        sec.style.display = 'none';
+        sec.setAttribute('hidden', '');
+      });
     }
 
-    // 4. تهيئة قائمة السور وتحديد السورة المنجزة
-    populateQuarterSurahSelect();
-    const surahSelect = document.getElementById('quarterSurahSelect');
-    if (surahSelect && surahId) {
-      surahSelect.value = String(surahId);
-      applyQuarterSelection();
-    } else if (localStorage.getItem('seraj_tathbeet_cleared') === 'true' && !localStorage.getItem('seraj_active_tathbeet_surah')) {
+    // 2. ضمان تفعيل وإظهار تبويب الأدوات دون attributes مخفية
+    const viewTools = document.getElementById('view-tools');
+    if (viewTools) {
+      viewTools.removeAttribute('hidden');
+      viewTools.classList.remove('hidden', 'd-none');
+      viewTools.classList.add('active');
+      viewTools.style.display = 'block';
+    }
+    document.body.classList.remove('mushaf-tab-active');
+
+    // 3. تهيئة قائمة السور والتواريخ وتحديث بطاقات الأرباع قبل العرض
+    try {
+      populateQuarterSurahSelect();
+      const surahSelect = document.getElementById('quarterSurahSelect');
       const fromDateInput = document.getElementById('quarterFromDate');
       const toDateInput = document.getElementById('quarterToDate');
       const today = new Date();
       const nextWeek = new Date();
       nextWeek.setDate(today.getDate() + 7);
-      if (fromDateInput && !fromDateInput.value) fromDateInput.value = getLocalDateISO(today);
-      if (toDateInput && !toDateInput.value) toDateInput.value = getLocalDateISO(nextWeek);
-      renderClearedTathbeetState();
+
+      if (fromDateInput && !fromDateInput.value) {
+        fromDateInput.value = (window.AppState && window.AppState.tathbeetState && window.AppState.tathbeetState.startDate) || getLocalDateISO(today);
+      }
+      if (toDateInput && !toDateInput.value) {
+        toDateInput.value = (window.AppState && window.AppState.tathbeetState && window.AppState.tathbeetState.endDate) || getLocalDateISO(nextWeek);
+      }
+
+      if (surahSelect && surahId) {
+        surahSelect.value = String(surahId);
+        applyQuarterSelection(false);
+      } else if (localStorage.getItem('seraj_tathbeet_cleared') === 'true' && !localStorage.getItem('seraj_active_tathbeet_surah')) {
+        renderClearedTathbeetState();
+      } else {
+        const activeName = localStorage.getItem('seraj_active_tathbeet_surah') ||
+          (window.AppState && window.AppState.tathbeetState && window.AppState.tathbeetState.activeSurah);
+        const surahsList = window.QURAN_SURAHS || (typeof QURAN_SURAHS !== 'undefined' ? QURAN_SURAHS : []);
+        if (surahSelect && activeName && surahsList.length) {
+          const clean = String(activeName).replace(/^سورة\s+/, '').trim();
+          const found = surahsList.find(s => s.name === clean);
+          if (found) surahSelect.value = String(found.id);
+        }
+        applyQuarterSelection(false);
+      }
+    } catch (err) {
+      console.error('Error preparing quarter consolidation view:', err);
+    }
+
+    // 4. إظهار شاشة التثبيت بالأرباع مع إزالة hidden وتفعيل الكلاس .active
+    if (typeof window.showToolsSubpage === 'function') {
+      window.showToolsSubpage('quarterConsolidationSubpage');
     } else {
-      applyQuarterSelection();
+      const mainPanel = document.getElementById('toolsMainPanel');
+      const subpage = document.getElementById('quarterConsolidationSubpage');
+      if (mainPanel) {
+        mainPanel.style.display = 'none';
+        mainPanel.setAttribute('hidden', '');
+      }
+      if (subpage) {
+        subpage.removeAttribute('hidden');
+        subpage.classList.remove('hidden', 'd-none');
+        subpage.classList.add('active');
+        subpage.style.display = 'flex';
+        subpage.style.visibility = 'visible';
+        subpage.style.opacity = '1';
+        try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_) { }
+      }
     }
   };
 
