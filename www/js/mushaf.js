@@ -320,6 +320,7 @@
       clearWordSelectionBtn: document.getElementById('clearWordSelectionBtn'),
       selectedWordsCounter: document.getElementById('selectedWordsCounter'),
       selectedWordsCountNum: document.getElementById('selectedWordsCountNum'),
+      pronounceWordBtn: document.getElementById('pronounceSelectedWordBtn'),
       highlighterPenBtn: document.getElementById('highlighterPenBtn'),
       highlighterPenColorDot: document.getElementById('highlighterPenColorDot'),
       highlighterPalettePop: document.getElementById('highlighterPalettePop'),
@@ -434,9 +435,41 @@
 
     // التهيئة المسبقة في الذاكرة لفهرس البحث والسور وبدايات السور بمجرد استقرار الإقلاع (0ms بحث لاحقاً)
     scheduleEagerPreindex();
+    ensureOfflineFallbackFontsCached();
 
     // البدء التلقائي في تحميل صفحات وخطوط المصحف في الخلفية للعمل بدون إنترنت
     AutoMushafDownloader.init();
+  }
+
+  let _fallbackFontsCachedOnce = false;
+  function ensureOfflineFallbackFontsCached() {
+    if (_fallbackFontsCachedOnce) return;
+    _fallbackFontsCachedOnce = true;
+    try {
+      if (navigator.storage && typeof navigator.storage.persist === 'function') {
+        navigator.storage.persist().catch(() => { });
+      }
+      if (!('caches' in window)) return;
+      const fontAssets = [
+        './assets/fonts/UthmanicHafs1Ver18.woff2',
+        './assets/fonts/AmiriQuran-Regular.ttf',
+        './assets/fonts/ScheherazadeNew-Regular.ttf',
+        './assets/qcf/quran-common.woff2',
+        './assets/qcf/surah-name-v4.woff2',
+        './assets/qcf/QCF_SurahHeader_COLOR-Regular.woff2'
+      ];
+      caches.open('tibyan-qcf-fonts-v1').then(cache => {
+        fontAssets.forEach(url => {
+          cache.match(url, { ignoreSearch: true }).then(hit => {
+            if (!hit) {
+              fetch(url).then(res => {
+                if (res && res.ok) cache.put(url, res);
+              }).catch(() => { });
+            }
+          }).catch(() => { });
+        });
+      }).catch(() => { });
+    } catch (_) { }
   }
 
   // --- OFF-CANVAS SURAH DRAWER & UNIVERSAL QURAN SEARCH ---
@@ -1531,6 +1564,10 @@
     const count = selectedWordIndices.size;
     if (dom.selectedWordsCountNum) dom.selectedWordsCountNum.textContent = count;
     if (dom.selectedWordsCounter) dom.selectedWordsCounter.style.display = count > 0 ? 'flex' : 'none';
+    if (dom.pronounceWordBtn) {
+      dom.pronounceWordBtn.style.display = (count === 1) ? 'inline-flex' : 'none';
+      if (count !== 1) dom.pronounceWordBtn.classList.remove('is-speaking');
+    }
     if (dom.clearWordSelectionBtn) dom.clearWordSelectionBtn.style.display = count > 0 ? 'inline-block' : 'none';
     if (dom.toggleSelectAllWordsBtn) {
       dom.toggleSelectAllWordsBtn.textContent = (count === selectedAyahWords.length && count > 0) ? 'إلغاء الكل' : 'تحديد الكل';
@@ -1830,6 +1867,7 @@
   }
 
   function closeAyahActionSheet() {
+    stopWordPronunciation();
     if (dom.actionSheetBackdrop) {
       dom.actionSheetBackdrop.classList.remove('active');
       dom.actionSheetBackdrop.classList.remove('open');
@@ -2064,11 +2102,19 @@
     // Clear Word Selection
     if (dom.clearWordSelectionBtn) {
       dom.clearWordSelectionBtn.addEventListener('click', () => {
+        stopWordPronunciation();
         selectedWordIndices.clear();
         if (selectedAyahContext) {
           renderSheetWordTokens(selectedAyahContext.surah, selectedAyahContext.ayah);
         }
         updateSelectedWordsCounter();
+      });
+    }
+
+    if (dom.pronounceWordBtn) {
+      dom.pronounceWordBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        pronounceSingleSelectedWord();
       });
     }
 
@@ -2750,6 +2796,7 @@
             dst[i] = s;
           }
         }
+        trimmed._leadTrimSec = start / sr;
         return trimmed;
       }
     } catch (_) { }
@@ -3699,6 +3746,7 @@
   }
 
   function stopCurrentPlayback() {
+    stopWordPronunciation();
     ReciterPlayer.playSessionId++; // إبطال أي جلسة تشغيل سابقة لمنع تداخل الأصوات
     ReciterPlayer.isPaused = false;
     ReciterPlayer.pausedSurah = null;
@@ -4718,6 +4766,199 @@
     }
 
     reciterWordTrackingRaf = requestAnimationFrame(step);
+  }
+
+  let activeWordAudioSource = null;
+  let activeWordStopTimer = null;
+  let wordPronounceSession = 0;
+
+  function stopWordPronunciation() {
+    wordPronounceSession++;
+    if (activeWordStopTimer) {
+      clearTimeout(activeWordStopTimer);
+      activeWordStopTimer = null;
+    }
+    if (activeWordAudioSource) {
+      fadeStopSource(activeWordAudioSource);
+      activeWordAudioSource = null;
+    }
+    try {
+      if (typeof window !== 'undefined' && window.speechSynthesis && typeof window.speechSynthesis.cancel === 'function') {
+        window.speechSynthesis.cancel();
+      }
+    } catch (_) { }
+    if (dom.pronounceWordBtn) {
+      dom.pronounceWordBtn.classList.remove('is-speaking');
+    }
+  }
+
+  function normalizeTtsArabicWord(word) {
+    if (!word) return '';
+    return String(word)
+      .replace(/[\u06D6-\u06ED]/g, '')
+      .replace(/\u0670/g, 'ا')
+      .trim();
+  }
+
+  function computeWordAudioRange(buffer, wIdx, wordsArray, verseSegments) {
+    if (!buffer || !buffer.duration) return null;
+    const totalDur = buffer.duration;
+    const leadTrim = buffer._leadTrimSec || 0;
+
+    if (Array.isArray(verseSegments) && verseSegments.length > 0) {
+      const seg = verseSegments.find(s => s && s.wordPos === (wIdx + 1)) || verseSegments[wIdx];
+      if (seg && typeof seg.startMs === 'number' && typeof seg.endMs === 'number' && seg.endMs > seg.startMs) {
+        const startSec = Math.max(0, (seg.startMs / 1000) - leadTrim - 0.045);
+        const endSec = Math.min(totalDur, (seg.endMs / 1000) - leadTrim + 0.075);
+        if (startSec < totalDur && endSec > startSec) {
+          return { startSec, durationSec: Math.max(0.22, Math.min(totalDur - startSec, endSec - startSec)) };
+        }
+      }
+    }
+
+    const list = (Array.isArray(wordsArray) && wordsArray.length > 0) ? wordsArray : [''];
+    const safeIdx = Math.max(0, Math.min(list.length - 1, wIdx));
+    const weights = list.map((w, idx) => {
+      const base = String(w || '').replace(/[\u064B-\u065F\u0670\u06D6-\u06ED]/g, '');
+      const longVowels = (base.match(/[اويىآ]/g) || []).length;
+      let wt = Math.max(2, base.length) + longVowels * 0.6;
+      if (idx === list.length - 1) wt += 1.2;
+      return wt;
+    });
+    const totalW = weights.reduce((a, b) => a + b, 0) || list.length;
+    let beforeW = 0;
+    for (let i = 0; i < safeIdx; i++) beforeW += weights[i];
+    const afterW = beforeW + weights[safeIdx];
+
+    const startSec = Math.max(0, (beforeW / totalW) * totalDur - 0.045);
+    const endSec = Math.min(totalDur, (afterW / totalW) * totalDur + 0.08);
+    return {
+      startSec,
+      durationSec: Math.max(0.25, Math.min(totalDur - startSec, endSec - startSec))
+    };
+  }
+
+  function speakArabicWordFallback(wordText, sessionId) {
+    if (typeof window === 'undefined' || !window.speechSynthesis || typeof window.SpeechSynthesisUtterance !== 'function') {
+      return false;
+    }
+    const cleanWord = normalizeTtsArabicWord(wordText);
+    if (!cleanWord) return false;
+
+    try {
+      const utter = new window.SpeechSynthesisUtterance(cleanWord);
+      utter.lang = 'ar-SA';
+      utter.rate = 0.82;
+      utter.pitch = 1.0;
+      const voices = typeof window.speechSynthesis.getVoices === 'function' ? window.speechSynthesis.getVoices() : [];
+      if (Array.isArray(voices) && voices.length > 0) {
+        const arVoice = voices.find(v => /^ar[-_]?SA/i.test(v.lang)) || voices.find(v => /^ar/i.test(v.lang));
+        if (arVoice) utter.voice = arVoice;
+      }
+      utter.onend = () => {
+        if (wordPronounceSession === sessionId && dom.pronounceWordBtn) {
+          dom.pronounceWordBtn.classList.remove('is-speaking');
+        }
+      };
+      utter.onerror = () => {
+        if (wordPronounceSession === sessionId && dom.pronounceWordBtn) {
+          dom.pronounceWordBtn.classList.remove('is-speaking');
+        }
+      };
+      window.speechSynthesis.speak(utter);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function pronounceSingleSelectedWord() {
+    if (!selectedAyahContext || selectedWordIndices.size !== 1) return;
+    const wIdx = Array.from(selectedWordIndices)[0];
+    const wordText = selectedAyahWords[wIdx];
+    if (!wordText) return;
+
+    const { surah, ayah } = selectedAyahContext;
+    if (ReciterPlayer.isPlaying) {
+      stopCurrentPlayback();
+      ReciterPlayer.isPlaying = false;
+      updateReciterUI();
+    } else {
+      stopWordPronunciation();
+    }
+
+    const sessionId = ++wordPronounceSession;
+    if (dom.pronounceWordBtn) dom.pronounceWordBtn.classList.add('is-speaking');
+
+    const reciter = (dom.mushafReciterSelect && dom.mushafReciterSelect.value) || ReciterPlayer.reciter || 'Abdurrahmaan_As-Sudais_192kbps';
+    const rId = normalizeReciterId(reciter);
+    const apiReciterId = RECITER_API_MAP[rId] || 3;
+
+    // 1. محاولة قص الكلمة من ملف تلاوة الآية (من الكاش أوفلاين أو البث السريع) مع توقيت المقاطع إن توفر
+    let audioBuffer = null;
+    let verseSegments = null;
+    try {
+      const segCacheKey = `${apiReciterId}_${surah}`;
+      const cachedMap = reciterChapterSegmentsCache.get(segCacheKey);
+      if (cachedMap) {
+        verseSegments = cachedMap.get(`${surah}:${ayah}`) || null;
+      }
+      const bufPromise = getAyahAudioBuffer(rId, surah, ayah);
+      const segPromise = (!verseSegments && navigator.onLine)
+        ? Promise.race([
+            fetchChapterSegments(apiReciterId, surah).then(m => (m ? m.get(`${surah}:${ayah}`) : null)).catch(() => null),
+            new Promise(resolve => setTimeout(() => resolve(null), 550))
+          ])
+        : Promise.resolve(verseSegments);
+
+      const [buf, segs] = await Promise.all([bufPromise, segPromise]);
+      audioBuffer = buf;
+      if (segs) verseSegments = segs;
+    } catch (_) { }
+
+    if (wordPronounceSession !== sessionId) return;
+
+    if (audioBuffer && ReciterPlayer.ctx) {
+      const range = computeWordAudioRange(audioBuffer, wIdx, selectedAyahWords, verseSegments);
+      if (range && range.durationSec > 0) {
+        try {
+          if (ReciterPlayer.ctx.state === 'suspended') {
+            await ReciterPlayer.ctx.resume();
+          }
+          const src = createFadeSource(audioBuffer, true);
+          activeWordAudioSource = src;
+          const fadeOutSec = 0.025;
+          const now = ReciterPlayer.ctx.currentTime;
+          if (src._g && range.durationSec > fadeOutSec * 2) {
+            src._g.gain.setValueAtTime(1, now + Math.max(0, range.durationSec - fadeOutSec));
+            src._g.gain.linearRampToValueAtTime(0, now + range.durationSec);
+          }
+          src.onended = () => {
+            if (activeWordAudioSource === src) activeWordAudioSource = null;
+            if (wordPronounceSession === sessionId && dom.pronounceWordBtn) {
+              dom.pronounceWordBtn.classList.remove('is-speaking');
+            }
+          };
+          src.start(0, range.startSec, range.durationSec);
+          activeWordStopTimer = setTimeout(() => {
+            if (wordPronounceSession === sessionId) {
+              activeWordAudioSource = null;
+              if (dom.pronounceWordBtn) dom.pronounceWordBtn.classList.remove('is-speaking');
+            }
+          }, Math.ceil(range.durationSec * 1000) + 60);
+          return;
+        } catch (err) {
+          console.warn('Single word slice playback fallback to TTS:', err);
+        }
+      }
+    }
+
+    // 2. خط الرجعة: محرك النطق العربي المضبوط بالتشكيل في حال عدم توفر ملف التلاوة محلياً
+    const spoke = speakArabicWordFallback(wordText, sessionId);
+    if (!spoke) {
+      if (dom.pronounceWordBtn) dom.pronounceWordBtn.classList.remove('is-speaking');
+      if (window.showToast) window.showToast('حمّل تلاوة السورة لسماع نطق الكلمة دون إنترنت');
+    }
   }
 
   function stopReciterWordTracking(clearUnderline = true) {
@@ -8517,6 +8758,8 @@
     playReciterRange: playReciterRange,
     pauseReciterAudio: pauseReciterAudio,
     stopPlayback: stopCurrentPlayback,
+    pronounceSelectedWord: pronounceSingleSelectedWord,
+    stopWordPronunciation: stopWordPronunciation,
     isReciterPlaying: () => Boolean(ReciterPlayer && ReciterPlayer.isPlaying),
     getCurrentReciterAyah: () => (ReciterPlayer ? { surah: ReciterPlayer.currentSurah, ayah: ReciterPlayer.currentAyah } : null)
   };

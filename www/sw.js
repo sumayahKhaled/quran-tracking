@@ -1,5 +1,5 @@
 // Service Worker for Offline Quran Tracker (Tibyan)
-const CACHE_NAME = 'seraj-quran-cache-v221';
+const CACHE_NAME = 'seraj-quran-cache-v222';
 const AUDIO_CACHE_NAME = 'seraj-audio-cache-v2';
 
 const CORE_ASSETS = [
@@ -28,7 +28,13 @@ const CORE_ASSETS = [
   './js/libs/firebase-firestore-compat.js',
   './js/libs/html-to-image.min.js',
   './js/libs/html2pdf.bundle.min.js',
-  './assets/fonts/ibm-plex-arabic-400.ttf'
+  './assets/fonts/ibm-plex-arabic-400.ttf',
+  './assets/fonts/UthmanicHafs1Ver18.woff2',
+  './assets/fonts/AmiriQuran-Regular.ttf',
+  './assets/fonts/ScheherazadeNew-Regular.ttf',
+  './assets/qcf/quran-common.woff2',
+  './assets/qcf/surah-name-v4.woff2',
+  './assets/qcf/QCF_SurahHeader_COLOR-Regular.woff2'
 ];
 
 // تجميع كافة مسارات صفحات وخطوط المصحف الـ 604 المدمجة مسبقاً
@@ -88,7 +94,7 @@ self.addEventListener('fetch', (event) => {
   const reqUrl = new URL(event.request.url);
 
   // ملفات المصحف وخطوطه وبيانات السور والآيات المدمجة محلياً: Cache First للاستجابة الفورية (0ms)
-  if (reqUrl.pathname.includes('/assets/qcf/') || reqUrl.pathname.includes('/data/')) {
+  if (reqUrl.pathname.includes('/assets/qcf/') || reqUrl.pathname.includes('/assets/fonts/') || reqUrl.pathname.includes('/data/')) {
     event.respondWith(
       caches.match(event.request, { ignoreSearch: true }).then((cached) => {
         if (cached) return cached;

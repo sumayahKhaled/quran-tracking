@@ -7470,16 +7470,24 @@ body.drawer-open-lock {
   background: var(--bg-card);
   border: 1px solid var(--border-light);
   border-radius: 6px;
-  color: var(--text-primary);
-  font-family: 'Amiri', 'Traditional Arabic', 'Scheherazade New', serif;
-  font-size: 0.92rem;
-  padding: 2px 7px;
-  line-height: 1.6;
+  color: #1A1D1A;
+  font-family: 'UthmanicHafs', 'Amiri Quran', 'Scheherazade New', 'Amiri', serif !important;
+  font-size: 1.05rem;
+  font-weight: 400;
+  padding: 3px 9px;
+  line-height: 1.75;
   cursor: pointer;
   user-select: none;
   transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
   position: relative;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+[data-theme="dark"] .ayah-word-token {
+  color: #f4f6f2;
 }
 
 .ayah-word-token:hover {
@@ -7545,6 +7553,45 @@ body.drawer-open-lock {
   padding-top: 8px;
   border-top: 1px dashed var(--border-light);
   margin-top: 2px;
+}
+
+.word-pronounce-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 118, 110, 0.35);
+  background: rgba(15, 118, 110, 0.08);
+  color: var(--primary, #0d3829);
+  font-size: 0.76rem;
+  font-weight: 400;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.word-pronounce-btn:hover {
+  background: var(--primary, #0d3829);
+  color: #ffffff;
+}
+
+.word-pronounce-btn.is-speaking {
+  background: var(--primary, #0d3829);
+  color: #ffffff;
+  border-color: var(--primary, #0d3829);
+  box-shadow: 0 0 0 3px rgba(37, 200, 143, 0.22);
+}
+
+[data-theme="dark"] .word-pronounce-btn {
+  background: rgba(37, 200, 143, 0.14);
+  border-color: rgba(37, 200, 143, 0.42);
+  color: #6ee7b7;
+}
+
+[data-theme="dark"] .word-pronounce-btn.is-speaking {
+  background: #10b981;
+  color: #062118;
 }
 
 .selected-words-counter-info {
@@ -8661,21 +8708,37 @@ body.drawer-open-lock {
 
 @font-face {
   font-family: 'surah-header';
-  src: url('../assets/qcf/QCF_SurahHeader_COLOR-Regular.woff2') format('woff2'),
-    url('https://static-cdn.tarteel.ai/qul/fonts/surah-names/surah-header/QCF_SurahHeader_COLOR-Regular.woff2?v=3.4') format('woff2');
+  src: url('../assets/qcf/QCF_SurahHeader_COLOR-Regular.woff2') format('woff2');
   font-display: swap;
 }
 
 @font-face {
   font-family: 'surah-name-v4';
-  src: url('../assets/qcf/surah-name-v4.woff2') format('woff2'),
-    url('https://static-cdn.tarteel.ai/qul/fonts/surah-names/v4/surah-name-v4.woff2?v=3.4') format('woff2');
+  src: url('../assets/qcf/surah-name-v4.woff2') format('woff2');
   font-display: swap;
 }
 
 @font-face {
   font-family: 'quran-common';
-  src: url('https://static-cdn.tarteel.ai/qul/fonts/common/quran-common.woff2?v=3.4') format('woff2');
+  src: url('../assets/qcf/quran-common.woff2') format('woff2');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Amiri Quran';
+  src: url('../assets/fonts/AmiriQuran-Regular.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Amiri';
+  src: url('../assets/fonts/AmiriQuran-Regular.ttf') format('truetype');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Scheherazade New';
+  src: url('../assets/fonts/ScheherazadeNew-Regular.ttf') format('truetype');
   font-display: swap;
 }
 
@@ -9325,11 +9388,11 @@ body.drawer-open-lock {
 }
 
 
-/* خط يونيكود احتياطي للمصحف إن تعذّر تحميل خط صفحة QCF */
+/* خط يونيكود احتياطي محلي للمصحف يعمل أوفلاين بالكامل */
 @font-face {
   font-family: 'UthmanicHafs';
-  src: url('https://verses.quran.foundation/fonts/quran/hafs/uthmanic_hafs/UthmanicHafs1Ver18.woff2') format('woff2'),
-    url('https://verses.quran.foundation/fonts/quran/hafs/uthmanic_hafs/UthmanicHafs1Ver18.ttf') format('truetype');
+  src: url('../assets/fonts/UthmanicHafs1Ver18.woff2') format('woff2'),
+    url('../assets/fonts/AmiriQuran-Regular.ttf') format('truetype');
   font-display: swap;
 }
 
