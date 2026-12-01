@@ -5088,16 +5088,65 @@
     } catch (_) { return false; }
   }
 
+  const SURAH_HEADER_ROSETTE_SVG =
+    '<svg class="qcf-surah-rosette-svg" viewBox="0 0 24 24" aria-hidden="true">' +
+      '<polygon points="12,1.8 14.9,5.5 19.4,4.6 18.5,9.1 22.2,12 18.5,14.9 19.4,19.4 14.9,18.5 12,22.2 9.1,18.5 4.6,19.4 5.5,14.9 1.8,12 5.5,9.1 4.6,4.6 9.1,5.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>' +
+      '<circle cx="12" cy="12" r="3.4" fill="none" stroke="currentColor" stroke-width="1.15"/>' +
+      '<circle cx="12" cy="12" r="1.2" fill="currentColor"/>' +
+    '</svg>';
+
+  function formatSurahVersesCount(verses) {
+    const v = parseInt(verses, 10) || 0;
+    if (v === 1) return 'آية واحدة';
+    if (v === 2) return 'آيتان';
+    if (v >= 3 && v <= 10) return v + ' آيات';
+    return v + ' آية';
+  }
+
+  function buildSurahHeaderBoxHtml(surahId, useGlyph) {
+    const sObj = getSurahFastById(surahId) || (window.getSurahById ? window.getSurahById(surahId) : null);
+    const sName = sObj ? sObj.name : getAudioSurahName(surahId);
+    const sType = (sObj && sObj.type) ? sObj.type : 'مكية';
+    const vLabel = formatSurahVersesCount(sObj ? sObj.verses : 0);
+    const id3 = String(surahId).padStart(3, '0');
+    const centerHtml = useGlyph
+      ? '<span class="surah-name-v4-icon">surah' + id3 + '</span>'
+      : '<span class="qcf-surah-title-text">سورة ' + escapeHtml(sName) + '</span>';
+
+    return (
+      '<div class="qcf-surah-header-box" data-surah-type="' + escapeHtml(sType) + '">' +
+        '<div class="qcf-surah-side qcf-surah-side-right">' +
+          SURAH_HEADER_ROSETTE_SVG +
+          '<span class="qcf-surah-meta-badge" data-meta="type">' + escapeHtml(sType) + '</span>' +
+        '</div>' +
+        '<div class="qcf-surah-center-cartouche">' +
+          centerHtml +
+        '</div>' +
+        '<div class="qcf-surah-side qcf-surah-side-left">' +
+          '<span class="qcf-surah-meta-badge" data-meta="verses">' + escapeHtml(vLabel) + '</span>' +
+          SURAH_HEADER_ROSETTE_SVG +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   let surahHeaderUpgradeTriggered = false;
   function upgradeSurahHeadersInDom() {
-    if (!dom.qcfContainer) return;
-    dom.qcfContainer.querySelectorAll('.qcf-surah-header-line:not(.glyph)').forEach(row => {
-      const sId = parseInt(row.getAttribute('data-surah-header'), 10);
-      if (!sId) return;
-      const id3 = String(sId).padStart(3, '0');
-      row.classList.add('glyph');
-      row.innerHTML = '<div class="qcf-surah-header-box"><span class="surah-name-v4-icon">surah' + id3 + '</span></div>';
-    });
+    const upgradeContainer = (root) => {
+      if (!root) return;
+      root.querySelectorAll('.qcf-surah-header-line:not(.glyph)').forEach(row => {
+        const sId = parseInt(row.getAttribute('data-surah-header'), 10);
+        if (!sId) return;
+        row.classList.add('glyph');
+        row.innerHTML = buildSurahHeaderBoxHtml(sId, true);
+      });
+    };
+    upgradeContainer(dom.qcfContainer);
+    if (typeof pageColumnCache !== 'undefined') {
+      pageColumnCache.forEach(entry => {
+        if (entry && entry.col) upgradeContainer(entry.col);
+      });
+    }
     if (typeof fitSurahHeaders === 'function') fitSurahHeaders();
   }
 
@@ -5124,23 +5173,16 @@
     const row = document.createElement('div');
     row.className = 'qcf-surah-header-line';
     row.setAttribute('data-surah-header', surahId);
-    if (MushafState.surahHeaderFontsReady) {
-      const id3 = String(surahId).padStart(3, '0');
+    const glyphReady = !!MushafState.surahHeaderFontsReady;
+    if (glyphReady) {
       row.classList.add('glyph');
-      // إطار CSS + اسم السورة بخط surah-name-v4 (ligature: surahNNN). خط إطار QUL (header) لا يتشكّل خارج QUL
-      row.innerHTML =
-        '<div class="qcf-surah-header-box"><span class="surah-name-v4-icon">surah' + id3 + '</span></div>';
-    } else {
-      const fastS = getSurahFastById(surahId);
-      const sLabel = fastS ? fastS.name : getAudioSurahName(surahId);
-      row.innerHTML = '<div class="qcf-surah-header-box"><span class="qcf-surah-title-text">سورة ' + sLabel + '</span></div>';
-      if (!surahHeaderUpgradeTriggered) {
-        surahHeaderUpgradeTriggered = true;
-        loadSurahHeaderFonts().then((ready) => {
-          if (ready) upgradeSurahHeadersInDom();
-        }).catch(() => { });
-      }
+    } else if (!surahHeaderUpgradeTriggered) {
+      surahHeaderUpgradeTriggered = true;
+      loadSurahHeaderFonts().then((ready) => {
+        if (ready) upgradeSurahHeadersInDom();
+      }).catch(() => { });
     }
+    row.innerHTML = buildSurahHeaderBoxHtml(surahId, glyphReady);
     return row;
   }
 
@@ -5214,7 +5256,7 @@
 
     const computeInitialTargetForDims = (colW, colH) => {
       const lineH = isLandscape ? (colH - 16) / 15 : colH / 15;
-      return Math.max(12, Math.min(+(lineH * 0.60).toFixed(1), +(colW / 14.2).toFixed(1)));
+      return Math.max(13, Math.min(+(lineH * 0.64).toFixed(1), +(colW / 13.6).toFixed(1)));
     };
 
     const applyUniformFontSize = (sz) => {
@@ -5291,16 +5333,17 @@
     fitQcfLines(container);
   }
 
-  // ملاءمة عرض إطار الترويسة لعرض السطر
+  // ملاءمة عرض إطار الترويسة لعرض السطر مع مراعاة جوانب النوع وعدد الآيات
   function fitSurahHeaders(container = dom.qcfContainer) {
     if (!container) return;
     container.querySelectorAll('.qcf-surah-header-line.glyph').forEach(row => {
       const box = row.querySelector('.qcf-surah-header-box');
+      const center = row.querySelector('.qcf-surah-center-cartouche');
       const name = row.querySelector('.surah-name-v4-icon');
       if (!box || !name) return;
-      const size = box.clientHeight * 0.78;
+      const size = Math.max(16, box.clientHeight * 0.80);
       name.style.fontSize = size.toFixed(1) + 'px';
-      const maxW = box.clientWidth * 0.62;
+      const maxW = center && center.clientWidth > 0 ? center.clientWidth * 0.88 : box.clientWidth * 0.46;
       const w = name.getBoundingClientRect().width;
       if (w > maxW && w > 0) name.style.fontSize = (size * maxW / w).toFixed(1) + 'px';
     });
