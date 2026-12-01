@@ -48,18 +48,35 @@
   // --- MUSHAF STATE ---
 
   let localQuranTextMap = null;
+  let localQuranTextPromise = null;
 
   async function loadLocalQuranText() {
     if (localQuranTextMap) return localQuranTextMap;
-    try {
-      const res = await fetch('data/quran_text.json');
-      if (res.ok) {
-        localQuranTextMap = await res.json();
+    if (localQuranTextPromise) return localQuranTextPromise;
+    localQuranTextPromise = (async () => {
+      try {
+        // Check Service Worker CacheStorage first for 0ms local read before network fetch
+        if (typeof caches !== 'undefined') {
+          try {
+            const cached = await caches.match('data/quran_text.json', { ignoreSearch: true });
+            if (cached && cached.ok) {
+              localQuranTextMap = await cached.json();
+              if (localQuranTextMap) return localQuranTextMap;
+            }
+          } catch (_) { }
+        }
+        const res = await fetch('data/quran_text.json');
+        if (res.ok) {
+          localQuranTextMap = await res.json();
+        }
+      } catch (e) {
+        console.warn('Failed to load local quran_text.json:', e);
+      } finally {
+        localQuranTextPromise = null;
       }
-    } catch (e) {
-      console.warn('Failed to load local quran_text.json:', e);
-    }
-    return localQuranTextMap;
+      return localQuranTextMap;
+    })();
+    return localQuranTextPromise;
   }
   const MushafState = {
     currentPage: 1,
@@ -82,6 +99,7 @@
     cache: new Map(),
     verseTextCache: new Map(),
     qcfDataCache: new Map(),
+    qcfDataPending: new Map(),
     qcfFontsLoaded: new Set(),
     pageQcfWords: [],
     recitationStartTime: null,
@@ -412,7 +430,10 @@
 
     // تحميل خط ترويسة السور مسبقاً بدون حجب العرض، ثم عرض الصفحة المحفوظة فوراً
     loadSurahHeaderFonts();
-    loadPage(MushafState.currentPage, { noAnimation: true });
+    goToPage(MushafState.currentPage, { noAnimation: true, instantJump: true });
+
+    // التهيئة المسبقة في الذاكرة لفهرس البحث والسور وبدايات السور بمجرد استقرار الإقلاع (0ms بحث لاحقاً)
+    scheduleEagerPreindex();
 
     // البدء التلقائي في تحميل صفحات وخطوط المصحف في الخلفية للعمل بدون إنترنت
     AutoMushafDownloader.init();
@@ -420,13 +441,49 @@
 
   // --- OFF-CANVAS SURAH DRAWER & UNIVERSAL QURAN SEARCH ---
 
+  let surahFastList = null;
+  let surahFastMap = null;
+  let cachedSurahDrawerPool = null;
+  let cachedSurahItemById = null;
+  let activeDrawerSurahId = null;
   let quranSearchIndex = null;
+  let verseMetaMap = null;
   let quranSearchIndexLoading = null;
+  let preindexScheduled = false;
+  let startPagesPrewarmed = false;
   let drawerSearchDebounceTimer = null;
   let currentSearchQuery = '';
+  let currentSearchQueryNorm = '';
   let currentMatchingAyahs = [];
   let displayedAyahsCount = 0;
   const AYAH_SEARCH_BATCH_SIZE = 50;
+
+  function ensureSurahFastIndex() {
+    const rawList = window.QURAN_SURAHS;
+    if (!Array.isArray(rawList) || rawList.length === 0) return [];
+    if (surahFastList && surahFastList.length === rawList.length) return surahFastList;
+
+    surahFastMap = new Map();
+    surahFastList = rawList.map(s => {
+      const entry = {
+        id: s.id,
+        idStr: String(s.id),
+        name: s.name,
+        normName: normalizeArabicText(s.name),
+        startPage: s.startPage,
+        verses: s.verses,
+        type: s.type
+      };
+      surahFastMap.set(s.id, entry);
+      return entry;
+    });
+    return surahFastList;
+  }
+
+  function getSurahFastById(id) {
+    ensureSurahFastIndex();
+    return (surahFastMap && surahFastMap.get(parseInt(id, 10))) || null;
+  }
 
   function escapeHtml(str) {
     if (!str) return '';
@@ -442,6 +499,8 @@
     if (quranSearchIndex && quranSearchIndex.length > 0) return quranSearchIndex;
     if (quranSearchIndexLoading) return quranSearchIndexLoading;
 
+    ensureSurahFastIndex();
+
     quranSearchIndexLoading = (async () => {
       try {
         if (!localQuranTextMap) {
@@ -451,16 +510,29 @@
           console.warn('Unable to load quran text for search indexing');
           return [];
         }
-        const idx = [];
-        for (const [key, text] of Object.entries(localQuranTextMap)) {
+        const entries = Object.entries(localQuranTextMap);
+        const idx = new Array(entries.length);
+        const vMap = new Map();
+        let count = 0;
+
+        for (let i = 0; i < entries.length; i++) {
+          const [key, text] = entries[i];
           const sep = key.indexOf(':');
           if (sep === -1) continue;
           const surah = parseInt(key.slice(0, sep), 10);
           const ayah = parseInt(key.slice(sep + 1), 10);
           const normText = normalizeArabicText(text);
-          idx.push({ surah, ayah, text, normText });
+          const sFast = surahFastMap ? surahFastMap.get(surah) : null;
+          const surahName = sFast ? sFast.name : `السورة ${surah}`;
+          const page = getAyahPageNumber(surah, ayah);
+          const item = { surah, ayah, surahName, page, text, normText };
+          idx[count++] = item;
+          vMap.set(key, item);
         }
+
+        idx.length = count;
         quranSearchIndex = idx;
+        verseMetaMap = vMap;
         return quranSearchIndex;
       } catch (err) {
         console.warn('Failed to build quran search index:', err);
@@ -473,10 +545,67 @@
     return quranSearchIndexLoading;
   }
 
-  function highlightMatchedText(text, qNorm, qNoAl) {
+  async function prewarmSurahStartPages() {
+    if (startPagesPrewarmed) return;
+    startPagesPrewarmed = true;
+    const surahs = ensureSurahFastIndex();
+    if (!surahs.length) return;
+
+    const uniquePages = [];
+    const seen = new Set();
+    for (let i = 0; i < surahs.length; i++) {
+      const p = surahs[i].startPage;
+      if (p && !seen.has(p)) {
+        seen.add(p);
+        uniquePages.push(p);
+      }
+    }
+
+    const batchSize = 6;
+    for (let i = 0; i < uniquePages.length; i += batchSize) {
+      const slice = uniquePages.slice(i, i + batchSize);
+      await Promise.allSettled(slice.map(p => fetchQCFPageData(p)));
+      await new Promise(resolve => setTimeout(resolve, 16));
+    }
+  }
+
+  function scheduleEagerPreindex() {
+    if (preindexScheduled) return;
+    preindexScheduled = true;
+    ensureSurahFastIndex();
+
+    const startWarm = () => {
+      ensureQuranSearchIndex().then(() => {
+        if (typeof window.requestIdleCallback === 'function') {
+          window.requestIdleCallback(() => prewarmSurahStartPages(), { timeout: 1200 });
+        } else {
+          setTimeout(prewarmSurahStartPages, 250);
+        }
+      }).catch(() => { });
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(startWarm, { timeout: 350 });
+    } else {
+      setTimeout(startWarm, 60);
+    }
+  }
+
+  function highlightMatchedText(itemOrText, qNorm, qNoAl) {
+    const isObj = itemOrText && typeof itemOrText === 'object';
+    const text = isObj ? itemOrText.text : itemOrText;
     if (!text || !qNorm) return escapeHtml(text || '');
-    const words = text.split(/\s+/);
-    const normWords = words.map(w => normalizeArabicText(w));
+
+    let words;
+    let normWords;
+    if (isObj) {
+      words = itemOrText._rawWords || (itemOrText._rawWords = text.split(/\s+/));
+      normWords = itemOrText._normWords || (itemOrText._normWords = words.map(w => normalizeArabicText(w)));
+    } else {
+      words = text.split(/\s+/);
+      normWords = words.map(w => normalizeArabicText(w));
+    }
+
     const qTokens = qNorm.split(/\s+/).filter(Boolean);
 
     if (qTokens.length <= 1) {
@@ -505,19 +634,82 @@
     }
   }
 
+  function bindDrawerListDelegation() {
+    if (!dom.drawerList || dom.drawerList._delegatedBound) return;
+    dom.drawerList._delegatedBound = true;
+
+    dom.drawerList.addEventListener('click', (e) => {
+      const dlBtn = e.target.closest('.drawer-surah-download-btn');
+      if (dlBtn) {
+        e.stopPropagation();
+        const surahEl = dlBtn.closest('.drawer-surah-item');
+        const sId = surahEl ? parseInt(surahEl.getAttribute('data-id'), 10) : 1;
+        closeSurahDrawer({ immediate: true });
+        openAudioDownloadModal();
+        switchDownloadTab('audio');
+        if (dom.downloadSurahSelect) {
+          dom.downloadSurahSelect.value = sId;
+          updateDownloadCardStatus();
+        }
+        return;
+      }
+
+      const surahEl = e.target.closest('.drawer-surah-item');
+      if (surahEl) {
+        const sId = parseInt(surahEl.getAttribute('data-id'), 10) || 1;
+        const pageNum = parseInt(surahEl.getAttribute('data-page'), 10) || 1;
+        goToPage(pageNum, {
+          instantJump: true,
+          noAnimation: true,
+          targetSurah: sId,
+          targetAyah: 1,
+          closeDrawerImmediate: true
+        });
+        return;
+      }
+
+      const ayahCard = e.target.closest('.drawer-ayah-result-card');
+      if (ayahCard) {
+        const sId = parseInt(ayahCard.getAttribute('data-surah'), 10);
+        const aNum = parseInt(ayahCard.getAttribute('data-ayah'), 10);
+        const pageNum = parseInt(ayahCard.getAttribute('data-page'), 10) || getAyahPageNumber(sId, aNum);
+        goToPage(pageNum, {
+          instantJump: true,
+          noAnimation: true,
+          targetSurah: sId,
+          targetAyah: aNum,
+          scrollToTarget: true,
+          closeDrawerImmediate: true
+        });
+        return;
+      }
+
+      const loadMoreBtn = e.target.closest('.drawer-load-more-btn');
+      if (loadMoreBtn) {
+        renderMoreAyahs(AYAH_SEARCH_BATCH_SIZE, currentSearchQueryNorm);
+      }
+    });
+  }
+
   function initSurahDrawer() {
     if (!dom.drawerList || !window.QURAN_SURAHS) return;
 
+    ensureSurahFastIndex();
+    bindDrawerListDelegation();
     renderDrawerSurahList(window.QURAN_SURAHS);
 
-    // Search filter input with debounce (~200ms)
+    // Search filter input: instant when query clears or index is warm (~25ms coalesce only)
     if (dom.drawerSearchInput) {
       dom.drawerSearchInput.addEventListener('input', (e) => {
         clearTimeout(drawerSearchDebounceTimer);
         const rawVal = e.target.value;
+        if (!rawVal || !rawVal.trim()) {
+          handleUniversalDrawerSearch('');
+          return;
+        }
         drawerSearchDebounceTimer = setTimeout(() => {
           handleUniversalDrawerSearch(rawVal);
-        }, 200);
+        }, quranSearchIndex ? 25 : 80);
       });
     }
 
@@ -534,10 +726,10 @@
 
     // Close Drawer
     if (dom.closeSurahDrawerBtn) {
-      dom.closeSurahDrawerBtn.addEventListener('click', closeSurahDrawer);
+      dom.closeSurahDrawerBtn.addEventListener('click', () => closeSurahDrawer());
     }
     if (dom.drawerBackdrop) {
-      dom.drawerBackdrop.addEventListener('click', closeSurahDrawer);
+      dom.drawerBackdrop.addEventListener('click', () => closeSurahDrawer());
     }
   }
 
@@ -546,6 +738,7 @@
     currentSearchQuery = trimmed;
 
     if (!trimmed) {
+      currentSearchQueryNorm = '';
       currentMatchingAyahs = [];
       displayedAyahsCount = 0;
       renderDrawerSurahList(window.QURAN_SURAHS || []);
@@ -553,21 +746,29 @@
     }
 
     const queryNorm = normalizeArabicText(trimmed);
+    currentSearchQueryNorm = queryNorm;
     const queryDigits = trimmed.replace(/[^\d]/g, '');
 
-    // 1. فلترة السور المطابقة
-    const matchingSurahs = (window.QURAN_SURAHS || []).filter(s => {
-      const normName = normalizeArabicText(s.name);
-      const sIdStr = String(s.id);
-      return (queryNorm && normName.includes(queryNorm)) || (queryDigits && sIdStr === queryDigits);
-    });
+    // 1. فلترة السور المطابقة من الفهرس المجهز مسبقاً (0ms)
+    const fastSurahs = ensureSurahFastIndex();
+    const matchingSurahs = [];
+    for (let i = 0; i < fastSurahs.length; i++) {
+      const s = fastSurahs[i];
+      if ((queryNorm && s.normName.includes(queryNorm)) || (queryDigits && s.idStr === queryDigits)) {
+        matchingSurahs.push(s);
+      }
+    }
 
-    // 2. فلترة الآيات القرآنية المطابقة
-    let matchingAyahs = [];
+    // 2. فلترة الآيات القرآنية المطابقة من الفهرس المجهز مسبقاً في الذاكرة
+    const matchingAyahs = [];
     if (queryNorm.length >= 2 || (queryDigits && queryDigits.length >= 1)) {
-      const index = await ensureQuranSearchIndex();
-      const qNoAl = (queryNorm.startsWith('ال') && queryNorm.length > 3) ? queryNorm.slice(2) : null;
+      const index = (quranSearchIndex && quranSearchIndex.length > 0)
+        ? quranSearchIndex
+        : await ensureQuranSearchIndex();
+      // Abort stale async search if input changed while awaiting initial load
+      if (currentSearchQuery !== trimmed) return;
 
+      const qNoAl = (queryNorm.startsWith('ال') && queryNorm.length > 3) ? queryNorm.slice(2) : null;
       for (let i = 0; i < index.length; i++) {
         const item = index[i];
         if (queryNorm && (item.normText.includes(queryNorm) || (qNoAl && item.normText.includes(qNoAl)))) {
@@ -600,6 +801,8 @@
       return;
     }
 
+    const frag = document.createDocumentFragment();
+
     // قسم السور المطابقة
     if (matchingSurahs.length > 0) {
       const surahHeader = document.createElement('div');
@@ -608,14 +811,15 @@
         <span class="drawer-section-title">السور المطابقة</span>
         <span class="drawer-results-count">${matchingSurahs.length} سورة</span>
       `;
-      dom.drawerList.appendChild(surahHeader);
+      frag.appendChild(surahHeader);
 
-      matchingSurahs.forEach(s => {
-        dom.drawerList.appendChild(createSurahDrawerItem(s));
-      });
+      for (let i = 0; i < matchingSurahs.length; i++) {
+        frag.appendChild(createSurahDrawerItem(matchingSurahs[i]));
+      }
     }
 
     // قسم نتائج الآيات
+    let ayahsListContainer = null;
     if (matchingAyahs.length > 0) {
       const ayahHeader = document.createElement('div');
       ayahHeader.className = 'drawer-section-header';
@@ -623,13 +827,16 @@
         <span class="drawer-section-title">نتائج الآيات</span>
         <span class="drawer-results-count">${matchingAyahs.length} نتيجة</span>
       `;
-      dom.drawerList.appendChild(ayahHeader);
+      frag.appendChild(ayahHeader);
 
-      const ayahsListContainer = document.createElement('div');
+      ayahsListContainer = document.createElement('div');
       ayahsListContainer.className = 'drawer-ayahs-list';
       ayahsListContainer.id = 'drawerAyahsList';
-      dom.drawerList.appendChild(ayahsListContainer);
+      frag.appendChild(ayahsListContainer);
+    }
 
+    dom.drawerList.appendChild(frag);
+    if (ayahsListContainer) {
       renderMoreAyahs(AYAH_SEARCH_BATCH_SIZE, queryNorm);
     }
   }
@@ -641,12 +848,13 @@
     const qNoAl = (queryNorm && queryNorm.startsWith('ال') && queryNorm.length > 3) ? queryNorm.slice(2) : null;
     const start = displayedAyahsCount;
     const end = Math.min(currentMatchingAyahs.length, start + batchSize);
+    const frag = document.createDocumentFragment();
 
     for (let i = start; i < end; i++) {
       const item = currentMatchingAyahs[i];
-      const card = createAyahResultCard(item, queryNorm, qNoAl);
-      ayahsListContainer.appendChild(card);
+      frag.appendChild(createAyahResultCard(item, queryNorm, qNoAl));
     }
+    ayahsListContainer.appendChild(frag);
 
     displayedAyahsCount = end;
 
@@ -658,9 +866,6 @@
         loadMoreBtn = document.createElement('button');
         loadMoreBtn.type = 'button';
         loadMoreBtn.className = 'drawer-load-more-btn';
-        loadMoreBtn.addEventListener('click', () => {
-          renderMoreAyahs(AYAH_SEARCH_BATCH_SIZE, queryNorm);
-        });
         dom.drawerList.appendChild(loadMoreBtn);
       }
       loadMoreBtn.innerHTML = `
@@ -677,13 +882,13 @@
   function createAyahResultCard(item, queryNorm, qNoAl) {
     const card = document.createElement('div');
     card.className = 'drawer-ayah-result-card';
+    const targetPage = item.page || getAyahPageNumber(item.surah, item.ayah);
+    const surahName = item.surahName || (getSurahFastById(item.surah)?.name) || `السورة ${item.surah}`;
     card.setAttribute('data-surah', item.surah);
     card.setAttribute('data-ayah', item.ayah);
+    card.setAttribute('data-page', targetPage);
 
-    const sObj = window.getSurahById ? window.getSurahById(item.surah) : null;
-    const surahName = sObj ? sObj.name : `السورة ${item.surah}`;
-    const targetPage = getAyahPageNumber(item.surah, item.ayah);
-    const highlighted = highlightMatchedText(item.text, queryNorm, qNoAl);
+    const highlighted = highlightMatchedText(item, queryNorm, qNoAl);
 
     card.innerHTML = `
       <div class="drawer-ayah-meta-row">
@@ -692,22 +897,6 @@
       </div>
       <div class="drawer-ayah-text">${highlighted}</div>
     `;
-
-    card.addEventListener('click', async () => {
-      closeSurahDrawer();
-      await loadPage(targetPage);
-      MushafState.activeSurahId = item.surah;
-      MushafState.activeAyahNum = item.ayah;
-      selectActiveAyah(item.surah, item.ayah, false);
-
-      // التمرير إلى الآية بلطف إن وُجدت في الصفحة
-      setTimeout(() => {
-        const activeWordEl = dom.qcfContainer ? dom.qcfContainer.querySelector(`.qcf-word[data-surah="${item.surah}"][data-ayah="${item.ayah}"]`) : null;
-        if (activeWordEl) {
-          activeWordEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }
-      }, 100);
-    });
 
     return card;
   }
@@ -741,31 +930,35 @@
       </button>
     `;
 
-    const dlBtn = item.querySelector('.drawer-surah-download-btn');
-    if (dlBtn) {
-      dlBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        closeSurahDrawer();
-        openAudioDownloadModal();
-        switchDownloadTab('audio');
-        if (dom.downloadSurahSelect) {
-          dom.downloadSurahSelect.value = s.id;
-          updateDownloadCardStatus();
-        }
-      });
+    return item;
+  }
+
+  function ensureCachedSurahDrawerPool() {
+    const allSurahs = ensureSurahFastIndex();
+    if (!allSurahs.length) return null;
+    if (cachedSurahDrawerPool && cachedSurahItemById && cachedSurahItemById.size === allSurahs.length) {
+      return cachedSurahDrawerPool;
     }
 
-    item.addEventListener('click', () => {
-      loadPage(s.startPage);
-      closeSurahDrawer();
-    });
-
-    return item;
+    const wrap = document.createElement('div');
+    wrap.className = 'drawer-surahs-pool';
+    const byId = new Map();
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < allSurahs.length; i++) {
+      const el = createSurahDrawerItem(allSurahs[i]);
+      byId.set(allSurahs[i].id, el);
+      frag.appendChild(el);
+    }
+    wrap.appendChild(frag);
+    cachedSurahDrawerPool = wrap;
+    cachedSurahItemById = byId;
+    activeDrawerSurahId = MushafState.activeSurahId;
+    return cachedSurahDrawerPool;
   }
 
   function renderDrawerSurahList(surahList) {
     if (!dom.drawerList) return;
-    dom.drawerList.innerHTML = '';
+    bindDrawerListDelegation();
 
     if (!surahList || !surahList.length) {
       dom.drawerList.innerHTML = `
@@ -776,56 +969,106 @@
       return;
     }
 
-    surahList.forEach(s => {
-      dom.drawerList.appendChild(createSurahDrawerItem(s));
-    });
+    const fullCount = (window.QURAN_SURAHS && window.QURAN_SURAHS.length) || 114;
+    if (surahList.length === fullCount) {
+      const pool = ensureCachedSurahDrawerPool();
+      if (pool) {
+        if (dom.drawerList.firstElementChild !== pool || dom.drawerList.children.length !== 1) {
+          dom.drawerList.innerHTML = '';
+          dom.drawerList.appendChild(pool);
+        }
+        updateDrawerActiveHighlight(false);
+        return;
+      }
+    }
+
+    dom.drawerList.innerHTML = '';
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < surahList.length; i++) {
+      frag.appendChild(createSurahDrawerItem(surahList[i]));
+    }
+    dom.drawerList.appendChild(frag);
   }
 
   const renderDrawerList = renderDrawerSurahList;
 
-  function openSurahDrawer() {
-    if (!dom.surahDrawer || !dom.drawerBackdrop) return;
-    dom.drawerBackdrop.hidden = false;
-    dom.surahDrawer.hidden = false;
-    document.body.classList.add('drawer-open-lock');
-
-    // Preload search index in background
-    ensureQuranSearchIndex();
-
-    // Small delay to trigger CSS transition
-    requestAnimationFrame(() => {
-      dom.surahDrawer.classList.remove('drawer-closed');
-      highlightCurrentSurahInDrawer();
-      if (dom.drawerSearchInput) {
-        dom.drawerSearchInput.value = '';
-        renderDrawerSurahList(window.QURAN_SURAHS || []);
+  function updateDrawerActiveHighlight(shouldScroll) {
+    const targetId = parseInt(MushafState.activeSurahId, 10) || 1;
+    if (cachedSurahItemById) {
+      if (activeDrawerSurahId && activeDrawerSurahId !== targetId) {
+        const prevEl = cachedSurahItemById.get(activeDrawerSurahId);
+        if (prevEl) prevEl.classList.remove('active');
       }
+      const curEl = cachedSurahItemById.get(targetId);
+      if (curEl) {
+        curEl.classList.add('active');
+        activeDrawerSurahId = targetId;
+        if (shouldScroll) {
+          requestAnimationFrame(() => {
+            if (curEl && dom.surahDrawer && !dom.surahDrawer.hidden) {
+              try { curEl.scrollIntoView({ behavior: 'auto', block: 'center' }); } catch (_) { }
+            }
+          });
+        }
+        return;
+      }
+    }
+    if (!dom.drawerList || !shouldScroll) return;
+    dom.drawerList.querySelectorAll('.drawer-surah-item').forEach(item => {
+      const sId = parseInt(item.getAttribute('data-id'), 10);
+      item.classList.toggle('active', sId === targetId);
     });
   }
 
-  function closeSurahDrawer() {
+  let drawerCloseTimer = null;
+
+  function openSurahDrawer() {
     if (!dom.surahDrawer || !dom.drawerBackdrop) return;
+    clearTimeout(drawerCloseTimer);
+    dom.drawerBackdrop.hidden = false;
+    dom.drawerBackdrop.style.display = '';
+    dom.surahDrawer.hidden = false;
+    document.body.classList.add('drawer-open-lock');
+
+    // ضمان جاهزية الفهرس في الذاكرة
+    ensureQuranSearchIndex();
+
+    if (dom.drawerSearchInput) {
+      dom.drawerSearchInput.value = '';
+    }
+    currentSearchQuery = '';
+    currentSearchQueryNorm = '';
+    renderDrawerSurahList(window.QURAN_SURAHS || []);
+
+    requestAnimationFrame(() => {
+      dom.surahDrawer.classList.remove('drawer-closed');
+      updateDrawerActiveHighlight(true);
+    });
+  }
+
+  function closeSurahDrawer(opts) {
+    if (!dom.surahDrawer || !dom.drawerBackdrop) return;
+    clearTimeout(drawerCloseTimer);
     dom.surahDrawer.classList.add('drawer-closed');
     document.body.classList.remove('drawer-open-lock');
-    setTimeout(() => {
+
+    if (opts && opts.immediate) {
+      dom.surahDrawer.hidden = true;
+      dom.drawerBackdrop.hidden = true;
+      return;
+    }
+
+    drawerCloseTimer = setTimeout(() => {
       dom.surahDrawer.hidden = true;
       dom.drawerBackdrop.hidden = true;
     }, 280);
   }
 
   function highlightCurrentSurahInDrawer() {
-    if (!dom.drawerList) return;
-    dom.drawerList.querySelectorAll('.drawer-surah-item').forEach(item => {
-      const sId = parseInt(item.getAttribute('data-id'), 10);
-      if (sId === MushafState.activeSurahId) {
-        item.classList.add('active');
-        setTimeout(() => {
-          item.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        }, 80);
-      } else {
-        item.classList.remove('active');
-      }
-    });
+    if (!dom.surahDrawer || dom.surahDrawer.hidden || dom.surahDrawer.classList.contains('drawer-closed')) {
+      return;
+    }
+    updateDrawerActiveHighlight(false);
   }
 
   // --- MASK / BLUR MODE CONTROLS & INTERACTION PICKER (العين أو القائمة - كبسولة عائمة جانبية مثل قلم التظليل) ---
@@ -1200,22 +1443,33 @@
       }
     }
 
-    // 2. فحص بيانات الآيات بالصفحة أو جلبها
+    // 2. فحص البيانات المحلية في الذاكرة أولاً قبل أي جلب من الشبكة
     let verseText = '';
-    const foundInPage = MushafState.pageVerses && MushafState.pageVerses.find(v => v.verse_key === verseKey);
-    if (foundInPage && (foundInPage.text_uthmani || foundInPage.text_imlaei || foundInPage.text_uthmani_simple)) {
-      verseText = foundInPage.text_uthmani || foundInPage.text_imlaei || foundInPage.text_uthmani_simple;
+    if (localQuranTextMap && localQuranTextMap[verseKey]) {
+      verseText = localQuranTextMap[verseKey];
+    } else if (MushafState.verseTextCache && MushafState.verseTextCache.has(verseKey)) {
+      verseText = MushafState.verseTextCache.get(verseKey);
     } else {
-      try {
-        const res = await fetch(`https://api.quran.com/api/v4/quran/verses/uthmani?verse_key=${verseKey}`);
-        if (res.ok) {
-          const json = await res.json();
-          if (json.verses && json.verses[0]) {
-            verseText = json.verses[0].text_uthmani || json.verses[0].text_imlaei;
+      const foundInPage = MushafState.pageVerses && MushafState.pageVerses.find(v => v.verse_key === verseKey);
+      if (foundInPage && (foundInPage.text_uthmani || foundInPage.text_imlaei || foundInPage.text_uthmani_simple)) {
+        verseText = foundInPage.text_uthmani || foundInPage.text_imlaei || foundInPage.text_uthmani_simple;
+      } else {
+        if (!localQuranTextMap) await loadLocalQuranText();
+        if (localQuranTextMap && localQuranTextMap[verseKey]) {
+          verseText = localQuranTextMap[verseKey];
+        } else {
+          try {
+            const res = await fetch(`https://api.quran.com/api/v4/quran/verses/uthmani?verse_key=${verseKey}`);
+            if (res.ok) {
+              const json = await res.json();
+              if (json.verses && json.verses[0]) {
+                verseText = json.verses[0].text_uthmani || json.verses[0].text_imlaei;
+              }
+            }
+          } catch (e) {
+            console.warn('Failed to fetch verse words for sheet:', e);
           }
         }
-      } catch (e) {
-        console.warn('Failed to fetch verse words for sheet:', e);
       }
     }
 
@@ -1646,8 +1900,12 @@
           if (jumpBtn) {
             jumpBtn.addEventListener('click', () => {
               closeMutashabihatSheet();
-              loadPage(cp.page).then(() => {
-                selectActiveAyah(cp.surah, cp.ayah, true);
+              goToPage(cp.page, {
+                instantJump: true,
+                noAnimation: true,
+                targetSurah: cp.surah,
+                targetAyah: cp.ayah,
+                scrollToTarget: true
               });
             });
           }
@@ -3164,7 +3422,7 @@
       }
       return pages[pages.length - 1][1];
     }
-    const surahObj = (typeof getSurahById === 'function') ? getSurahById(sId) : (window.getSurahById ? window.getSurahById(sId) : null);
+    const surahObj = getSurahFastById(sId) || ((typeof getSurahById === 'function') ? getSurahById(sId) : (window.getSurahById ? window.getSurahById(sId) : null));
     return (surahObj && surahObj.startPage) ? surahObj.startPage : (MushafState.currentPage || 1);
   }
 
@@ -4748,38 +5006,47 @@
     return p;
   }
 
-  async function fetchQCFPageData(pageNum) {
+  function fetchQCFPageData(pageNum) {
     if (MushafState.qcfDataCache.has(pageNum)) {
-      return MushafState.qcfDataCache.get(pageNum);
+      return Promise.resolve(MushafState.qcfDataCache.get(pageNum));
+    }
+    if (MushafState.qcfDataPending && MushafState.qcfDataPending.has(pageNum)) {
+      return MushafState.qcfDataPending.get(pageNum);
     }
     const localUrl = './data/pages/' + pageNum + '.json';
 
-    try {
-      const res = await fetch(localUrl);
-      if (res.ok) {
-        const json = await res.json();
-        if (json && json.verses) {
-          MushafState.qcfDataCache.set(pageNum, json);
-          return json;
-        }
-      }
-    } catch (_) { }
-
-    if (typeof caches !== 'undefined') {
+    const promise = (async () => {
       try {
-        const cache = await caches.open(QCF_DATA_CACHE);
-        const cached = await cache.match(localUrl) || await caches.match(localUrl);
-        if (cached) {
-          const json = await cached.json();
+        if (typeof caches !== 'undefined') {
+          try {
+            const cached = await caches.match(localUrl, { ignoreSearch: true });
+            if (cached) {
+              const json = await cached.json();
+              if (json && json.verses) {
+                MushafState.qcfDataCache.set(pageNum, json);
+                return json;
+              }
+            }
+          } catch (_) { }
+        }
+
+        const res = await fetch(localUrl);
+        if (res.ok) {
+          const json = await res.json();
           if (json && json.verses) {
             MushafState.qcfDataCache.set(pageNum, json);
             return json;
           }
         }
       } catch (_) { }
-    }
+      return null;
+    })();
 
-    return null;
+    if (MushafState.qcfDataPending) {
+      MushafState.qcfDataPending.set(pageNum, promise);
+      promise.finally(() => MushafState.qcfDataPending.delete(pageNum));
+    }
+    return promise;
   }
 
   function getSurahsStartingOnPage(pageNum) {
@@ -4821,6 +5088,19 @@
     } catch (_) { return false; }
   }
 
+  let surahHeaderUpgradeTriggered = false;
+  function upgradeSurahHeadersInDom() {
+    if (!dom.qcfContainer) return;
+    dom.qcfContainer.querySelectorAll('.qcf-surah-header-line:not(.glyph)').forEach(row => {
+      const sId = parseInt(row.getAttribute('data-surah-header'), 10);
+      if (!sId) return;
+      const id3 = String(sId).padStart(3, '0');
+      row.classList.add('glyph');
+      row.innerHTML = '<div class="qcf-surah-header-box"><span class="surah-name-v4-icon">surah' + id3 + '</span></div>';
+    });
+    if (typeof fitSurahHeaders === 'function') fitSurahHeaders();
+  }
+
   async function loadSurahHeaderFonts() {
     if (typeof MushafState.surahHeaderFontsReady === 'boolean') return MushafState.surahHeaderFontsReady;
     if (hasLoadedFontFace('surah-name-v4')) {
@@ -4834,6 +5114,9 @@
       ]);
     } catch (_) { }
     MushafState.surahHeaderFontsReady = hasLoadedFontFace('surah-name-v4');
+    if (MushafState.surahHeaderFontsReady) {
+      upgradeSurahHeadersInDom();
+    }
     return MushafState.surahHeaderFontsReady;
   }
 
@@ -4848,7 +5131,15 @@
       row.innerHTML =
         '<div class="qcf-surah-header-box"><span class="surah-name-v4-icon">surah' + id3 + '</span></div>';
     } else {
-      row.innerHTML = '<div class="qcf-surah-header-box"><span class="qcf-surah-title-text">سورة ' + getAudioSurahName(surahId) + '</span></div>';
+      const fastS = getSurahFastById(surahId);
+      const sLabel = fastS ? fastS.name : getAudioSurahName(surahId);
+      row.innerHTML = '<div class="qcf-surah-header-box"><span class="qcf-surah-title-text">سورة ' + sLabel + '</span></div>';
+      if (!surahHeaderUpgradeTriggered) {
+        surahHeaderUpgradeTriggered = true;
+        loadSurahHeaderFonts().then((ready) => {
+          if (ready) upgradeSurahHeadersInDom();
+        }).catch(() => { });
+      }
     }
     return row;
   }
@@ -5139,22 +5430,44 @@
     }, { passive: true });
   }
 
-  // بناء عمود صفحة مفردة (15 سطراً) لاستخدامه في الوضع الفردي أو في وضع الصفحتين المتقابلتين
-  async function buildPageColumn(pageNum) {
+  // ترقية عمود صفحة مثبّت مؤقتاً بالخط النسخي إلى خط QCF فور اكتمال تحميل الخط دون إعادة فتح الصفحة
+  function upgradeMountedPageToQcfFont(pageNum) {
+    const fontName = 'p' + pageNum + '-v1';
+    if (pageColumnCache.has(pageNum)) {
+      const entry = pageColumnCache.get(pageNum);
+      if (entry && entry.fontPending) {
+        pageColumnCache.delete(pageNum);
+      }
+    }
+    if (!dom.qcfContainer) return;
+    const cols = dom.qcfContainer.querySelectorAll(`.qcf-page-column[data-page="${pageNum}"][data-font-pending="true"]`);
+    if (!cols.length) return;
+    cols.forEach(col => {
+      col.removeAttribute('data-font-pending');
+      col.style.setProperty('font-family', "'" + fontName + "', 'UthmanicHafs', serif", 'important');
+      col.querySelectorAll('.qcf-word[data-code-v1]').forEach(span => {
+        const code = span.getAttribute('data-code-v1');
+        span.style.setProperty('font-family', "'" + fontName + "'", 'important');
+        if (code) span.innerHTML = code;
+        span.removeAttribute('data-code-v1');
+      });
+    });
+    adjustQcfFontSize();
+    fitSurahHeaders();
+  }
+
+  // بناء عمود صفحة مفردة (15 سطراً) بشكل متزامن من البيانات المخبأة في الذاكرة
+  function buildPageColumnFromData(pageNum, qcfData, fontOk) {
     const col = document.createElement('div');
     col.className = 'qcf-page-column';
     col.setAttribute('data-page', pageNum);
-
-    const fontName = 'p' + pageNum + '-v1';
-    const [qcfData, fontOk] = await Promise.all([
-      fetchQCFPageData(pageNum),
-      loadQCFFont(pageNum)
-    ]);
+    if (!fontOk) col.setAttribute('data-font-pending', 'true');
 
     if (!qcfData || !qcfData.verses) {
-      return { col, words: [] };
+      return { col, words: [], fontPending: !fontOk };
     }
 
+    const fontName = 'p' + pageNum + '-v1';
     col.style.setProperty('font-family', fontOk
       ? "'" + fontName + "', 'UthmanicHafs', serif"
       : "'UthmanicHafs', serif", 'important');
@@ -5175,9 +5488,6 @@
     });
 
     const lineMeta = buildQcfLineMeta(lines);
-    if (Object.values(lineMeta).some(m => m.type === 'header')) {
-      await loadSurahHeaderFonts();
-    }
 
     // حساب الموضوع الغالب لكل سطر لتلوين السطر بالكامل 100% بدون رقع جزئية في المنتصف
     const lineTone = {};
@@ -5244,7 +5554,7 @@
         const lVk = (lastW._vk || '').split(':');
         const lastS = parseInt(lVk[0] || lLoc[0] || '0', 10);
         const lastA = parseInt(lVk[1] || lLoc[1] || '0', 10);
-        const sObj = (window.QURAN_SURAHS || []).find(s => s.id === lastS);
+        const sObj = getSurahFastById(lastS);
         if (sObj && lastA === sObj.verses) {
           lineRow.setAttribute('data-surah-end', 'true');
         }
@@ -5304,6 +5614,7 @@
           } else {
             span.style.setProperty('font-family', "'UthmanicHafs', serif", 'important');
             span.textContent = word.text_qpc_hafs || word.text_imlaei || `(${aNum})`;
+            if (word.code_v1) span.setAttribute('data-code-v1', word.code_v1);
           }
         } else {
           if (fontOk) {
@@ -5312,6 +5623,7 @@
           } else {
             span.style.setProperty('font-family', "'UthmanicHafs', serif", 'important');
             span.textContent = word.text_qpc_hafs || word.text_imlaei || '';
+            if (word.code_v1) span.setAttribute('data-code-v1', word.code_v1);
           }
         }
         span.setAttribute('data-loc', word.location || '');
@@ -5335,19 +5647,64 @@
     footer.textContent = pageNum;
     col.appendChild(footer);
 
-    return { col, words: pageWords };
+    return { col, words: pageWords, fontPending: !fontOk };
   }
 
   // كاش هياكل صفحات المصحف المجهزة مسبقاً (Pre-rendered Page Columns Cache)
   const pageColumnCache = new Map();
   const pageColumnPending = new Map();
 
-  async function getCachedPageColumn(p) {
+  function setPageColumnCache(p, res) {
+    if (!res || !res.col || res.fontPending) return;
+    if (pageColumnCache.size >= 120) {
+      const firstKey = pageColumnCache.keys().next().value;
+      pageColumnCache.delete(firstKey);
+    }
+    pageColumnCache.set(p, res);
+  }
+
+  function tryBuildPageColumnSync(p) {
     if (p < 1 || p > 604) return null;
     if (pageColumnCache.has(p)) {
       const cached = pageColumnCache.get(p);
       return { col: cached.col.cloneNode(true), words: cached.words };
     }
+    const fontName = 'p' + p + '-v1';
+    if (MushafState.qcfDataCache.has(p) && MushafState.qcfFontsLoaded.has(fontName)) {
+      const res = buildPageColumnFromData(p, MushafState.qcfDataCache.get(p), true);
+      setPageColumnCache(p, res);
+      return { col: res.col.cloneNode(true), words: res.words };
+    }
+    return null;
+  }
+
+  async function buildPageColumn(pageNum) {
+    const fontName = 'p' + pageNum + '-v1';
+    const fontAlreadyLoaded = MushafState.qcfFontsLoaded.has(fontName);
+    const fontPromise = fontAlreadyLoaded
+      ? Promise.resolve(true)
+      : loadQCFFont(pageNum).then((ok) => {
+          if (ok) upgradeMountedPageToQcfFont(pageNum);
+          return ok;
+        });
+
+    const dataPromise = fetchQCFPageData(pageNum);
+    const fontRace = fontAlreadyLoaded
+      ? fontPromise
+      : Promise.race([
+          fontPromise,
+          new Promise((resolve) => setTimeout(() => resolve(MushafState.qcfFontsLoaded.has(fontName)), 22))
+        ]);
+
+    const [qcfData, fontOk] = await Promise.all([dataPromise, fontRace]);
+    return buildPageColumnFromData(pageNum, qcfData, fontOk);
+  }
+
+  async function getCachedPageColumn(p) {
+    if (p < 1 || p > 604) return null;
+    const syncHit = tryBuildPageColumnSync(p);
+    if (syncHit) return syncHit;
+
     if (pageColumnPending.has(p)) {
       const res = await pageColumnPending.get(p);
       if (res && res.col) {
@@ -5359,13 +5716,7 @@
     const promise = (async () => {
       try {
         const res = await buildPageColumn(p);
-        if (res && res.col) {
-          if (pageColumnCache.size > 40) {
-            const firstKey = pageColumnCache.keys().next().value;
-            pageColumnCache.delete(firstKey);
-          }
-          pageColumnCache.set(p, res);
-        }
+        setPageColumnCache(p, res);
         return res;
       } finally {
         pageColumnPending.delete(p);
@@ -5414,12 +5765,15 @@
       dom.pageWrapper.classList.add('qcf-mode-active');
     }
 
-    adjustQcfFontSize();
-    fitSurahHeaders();
-    requestAnimationFrame(() => {
+    if (dom.qcfContainer.clientWidth > 0 && dom.qcfContainer.clientHeight > 0) {
       adjustQcfFontSize();
       fitSurahHeaders();
-    });
+    } else {
+      requestAnimationFrame(() => {
+        adjustQcfFontSize();
+        fitSurahHeaders();
+      });
+    }
 
     syncQcfWordsDisplay();
 
@@ -5458,42 +5812,40 @@
       adjustQcfFontSize();
       fitSurahHeaders();
       syncQcfWordsDisplay();
-      return Promise.resolve();
+      return { promise: Promise.resolve(), syncDone: true };
     }
 
-    // مسار العرض المتزامن الفوري (0ms) إذا كانت الصفحة مبنية مسبقاً في الكاش
+    // مسار العرض المتزامن الفوري (0ms) إذا كانت الصفحة مبنية أو مخبأة في الذاكرة
     if (isLandscape) {
       const spread = getSpreadPages(pageNum);
-      if (pageColumnCache.has(spread.right) && (!spread.left || pageColumnCache.has(spread.left))) {
-        const rCached = pageColumnCache.get(spread.right);
-        const lCached = spread.left ? pageColumnCache.get(spread.left) : null;
-        mountRenderedColumns(
-          true,
-          { col: rCached.col.cloneNode(true), words: rCached.words },
-          lCached ? { col: lCached.col.cloneNode(true), words: lCached.words } : null
-        );
-        return Promise.resolve();
+      const rSync = tryBuildPageColumnSync(spread.right);
+      const lSync = spread.left ? tryBuildPageColumnSync(spread.left) : null;
+      if (rSync && (!spread.left || lSync)) {
+        mountRenderedColumns(true, rSync, lSync);
+        return { promise: Promise.resolve(), syncDone: true };
       }
-      return Promise.all([
+      const p = Promise.all([
         getCachedPageColumn(spread.right),
         spread.left ? getCachedPageColumn(spread.left) : Promise.resolve(null)
       ]).then(([rightRes, leftRes]) => {
         if (renderToken !== MushafState.qcfRenderToken) return;
         mountRenderedColumns(true, rightRes, leftRes);
       });
+      return { promise: p, syncDone: false };
     }
 
-    if (pageColumnCache.has(pageNum)) {
-      const cached = pageColumnCache.get(pageNum);
-      mountRenderedColumns(false, { col: cached.col.cloneNode(true), words: cached.words }, null);
-      return Promise.resolve();
+    const syncCol = tryBuildPageColumnSync(pageNum);
+    if (syncCol) {
+      mountRenderedColumns(false, syncCol, null);
+      return { promise: Promise.resolve(), syncDone: true };
     }
 
     // في حال لم تكن في الكاش بعد: يتم بناؤها دون مسح الشاشة قبل اكتمال البناء لمنع الشاشة البيضاء
-    return getCachedPageColumn(pageNum).then((res) => {
+    const p = getCachedPageColumn(pageNum).then((res) => {
       if (renderToken !== MushafState.qcfRenderToken) return;
       mountRenderedColumns(false, res, null);
     });
+    return { promise: p, syncDone: false };
   }
 
   function syncQcfWordsDisplay() {
@@ -5511,6 +5863,13 @@
         container.classList.add(MushafState.isReciting ? 'reciting-verse-container' : 'active-verse-container');
       }
     });
+
+    const wordErrorsActive = MushafState.wordErrors && MushafState.wordErrors.size > 0;
+    const wordHighlightsObj = (window.AppState && window.AppState.wordHighlights) ? window.AppState.wordHighlights : null;
+    const hasWordHighlights = !!(wordHighlightsObj && Object.keys(wordHighlightsObj).length > 0);
+    if (!isMasked && !wordErrorsActive && !hasWordHighlights) {
+      return;
+    }
 
     dom.qcfContainer.querySelectorAll('.qcf-word').forEach(span => {
       const sNum = parseInt(span.getAttribute('data-surah'), 10);
@@ -5572,15 +5931,51 @@
     return pageData;
   }
 
-  async function loadPage(pageNum, options = {}) {
+  function finalizePageMount(pageNum, targetAnchor, isLandscape, spread, options) {
+    setupInitialActiveAyahForPage(options);
+
+    // جلب بيانات المضلعات والتحميل المسبق للصفحات المجاورة في الخلفية بدون تأخير الرسم
+    Promise.resolve().then(() => {
+      try {
+        if (isLandscape && spread) {
+          Promise.all([
+            getPageDataWithCache(spread.right),
+            spread.left ? getPageDataWithCache(spread.left) : Promise.resolve({ polygons: [], verses: [] })
+          ]).then(([rightData, leftData]) => {
+            if (MushafState.currentPage === targetAnchor) {
+              MushafState.pagePolygons = [...(rightData.polygons || []), ...(leftData.polygons || [])];
+              MushafState.pageVerses = [...(rightData.verses || []), ...(leftData.verses || [])];
+            }
+          }).catch(() => { });
+          preloadAdjacentPages(spread.right);
+          if (spread.left) preloadAdjacentPages(spread.left);
+        } else {
+          getPageDataWithCache(pageNum).then((pageData) => {
+            if (MushafState.currentPage === targetAnchor) {
+              MushafState.pagePolygons = pageData.polygons || [];
+              MushafState.pageVerses = pageData.verses || [];
+            }
+          }).catch(() => { });
+          preloadAdjacentPages(pageNum);
+        }
+      } catch (_) { }
+    });
+  }
+
+  function goToPage(pageNum, options = {}) {
+    if (options && options.closeDrawerImmediate) {
+      closeSurahDrawer({ immediate: true });
+    }
     hideTopBar();
-    if (pageNum < 1) pageNum = 1;
-    if (pageNum > 604) pageNum = 604;
+
+    let safePage = parseInt(pageNum, 10) || 1;
+    if (safePage < 1) safePage = 1;
+    if (safePage > 604) safePage = 604;
 
     const oldPage = MushafState.currentPage;
     const isLandscape = isLandscapeMode();
-    const spread = isLandscape ? getSpreadPages(pageNum) : null;
-    const targetAnchor = spread ? spread.right : pageNum;
+    const spread = isLandscape ? getSpreadPages(safePage) : null;
+    const targetAnchor = spread ? spread.right : safePage;
 
     const isDirectJump = oldPage && Math.abs(targetAnchor - oldPage) > (isLandscape ? 2 : 1);
     const direction = (oldPage && targetAnchor !== oldPage) ? (targetAnchor > oldPage ? 'next' : 'prev') : null;
@@ -5588,89 +5983,76 @@
     if (dom.pageStage) {
       dom.pageStage.classList.remove('slide-next', 'slide-prev', 'page-crossfade');
 
-      if (options.silentAnimation) {
-        // تم الانتهاء عبر حركة طيّ الورقة التفاعلية مسبقاً
+      if (options.silentAnimation || options.noAnimation || options.instantJump) {
+        // انتقال لحظي صامت بدون تخطيط قسري (0ms reflow)
       } else if (isDirectJump && direction) {
-        // التلاشي السريع (Crossfade) عند القفز المفاجئ لصفحة بعيدة من الفهرس أو البحث
-        void dom.pageStage.offsetWidth;
         dom.pageStage.classList.add('page-crossfade');
-        const onAnimEnd = () => {
+        dom.pageStage.addEventListener('animationend', () => {
           if (dom.pageStage) dom.pageStage.classList.remove('page-crossfade');
-        };
-        dom.pageStage.addEventListener('animationend', onAnimEnd, { once: true });
-      } else if (direction && !options.noAnimation) {
-        // حركة تقليب الورقة
+        }, { once: true });
+      } else if (direction) {
         void dom.pageStage.offsetWidth;
         const animClass = direction === 'next' ? 'slide-next' : 'slide-prev';
         dom.pageStage.classList.add(animClass);
-        const onAnimEnd = () => {
+        dom.pageStage.addEventListener('animationend', () => {
           if (dom.pageStage) dom.pageStage.classList.remove(animClass);
-        };
-        dom.pageStage.addEventListener('animationend', onAnimEnd, { once: true });
+        }, { once: true });
       }
     }
 
-    // إعادة التمرير للأعلى دائماً عند فتح أي صفحة ليظهر رأس الصفحة والبسملة بوضوح
+    // إعادة التمرير للأعلى دائماً عند فتح أي صفحة ما لم يكن الهدف التمرير لآية محددة من البحث
     suppressScrollHideUntil = Date.now() + 300;
-    if (window.scrollTo) window.scrollTo({ top: 0, behavior: 'instant' });
-    const mushafView = document.getElementById('view-mushaf');
-    if (mushafView) mushafView.scrollTop = 0;
+    if (!(options && options.scrollToTarget && options.targetSurah && options.targetAyah)) {
+      if (window.scrollTo) window.scrollTo({ top: 0, behavior: 'instant' });
+      const mushafView = document.getElementById('view-mushaf');
+      if (mushafView) mushafView.scrollTop = 0;
+    }
+
+    // ضبط السورة والآية المستهدفة قبل الرسم لتُظلَّل فوراً مع أول إخراج للصفحة
+    const targetSurah = options && options.targetSurah ? parseInt(options.targetSurah, 10) : 0;
+    const targetAyah = options && options.targetAyah ? parseInt(options.targetAyah, 10) : 0;
+    if (targetSurah && targetAyah) {
+      MushafState.activeSurahId = targetSurah;
+      MushafState.activeAyahNum = targetAyah;
+    }
 
     MushafState.currentPage = targetAnchor;
     localStorage.setItem('tibyan_mushaf_page', targetAnchor);
 
-    // تفريغ الآيات المكشوفة عند الانتقال لصفحة جديدة ليبدأ إخفاء كامل أيضاً
+    // تفريغ الآيات المكشوفة عند الانتقال لصفحة جديدة
     if (MushafState.unmaskedVerses) {
       MushafState.unmaskedVerses.clear();
     }
 
     if (dom.pageInput) dom.pageInput.value = targetAnchor;
     if (dom.inpageNumber) {
-      dom.inpageNumber.textContent = isLandscape && spread.left ? `${spread.right} - ${spread.left}` : targetAnchor;
+      dom.inpageNumber.textContent = isLandscape && spread && spread.left ? `${spread.right} - ${spread.left}` : targetAnchor;
     }
 
-    // Update Header Meta
     updatePageMetaHeader(targetAnchor);
     updatePageNotesIndicator(targetAnchor);
 
-    // جلب بيانات المضلعات في الخلفية بدون تعطيل أو حجب العرض الفوري لصفحة المصحف
-    (async () => {
-      try {
-        if (isLandscape) {
-          const [rightData, leftData] = await Promise.all([
-            getPageDataWithCache(spread.right),
-            spread.left ? getPageDataWithCache(spread.left) : Promise.resolve({ polygons: [], verses: [] })
-          ]);
-          if (MushafState.currentPage === targetAnchor) {
-            MushafState.pagePolygons = [...(rightData.polygons || []), ...(leftData.polygons || [])];
-            MushafState.pageVerses = [...(rightData.verses || []), ...(leftData.verses || [])];
-          }
-        } else {
-          const pageData = await getPageDataWithCache(pageNum);
-          if (MushafState.currentPage === targetAnchor) {
-            MushafState.pagePolygons = pageData.polygons || [];
-            MushafState.pageVerses = pageData.verses || [];
-          }
-        }
-      } catch (_) { }
-    })();
-
     try {
-      await renderQCFPage15Lines(targetAnchor, options);
-
-      // Set default active Ayah on this page / spread
-      setupInitialActiveAyahForPage();
-
-      // التحميل المسبق في الخلفية لـ 5 صفحات سابقة و5 صفحات تالية (P-5 إلى P+5)
-      if (isLandscape) {
-        preloadAdjacentPages(spread.right);
-        if (spread.left) preloadAdjacentPages(spread.left);
-      } else {
-        preloadAdjacentPages(pageNum);
+      const renderRes = renderQCFPage15Lines(targetAnchor, options);
+      if (renderRes && renderRes.syncDone) {
+        finalizePageMount(safePage, targetAnchor, isLandscape, spread, options);
+        return renderRes.promise;
       }
+      const p = (renderRes && renderRes.promise) ? renderRes.promise : Promise.resolve(renderRes);
+      return p.then(() => {
+        if (MushafState.currentPage !== targetAnchor) return;
+        finalizePageMount(safePage, targetAnchor, isLandscape, spread, options);
+      }).catch((err) => {
+        console.warn('Error loading Mushaf page:', err);
+      });
     } catch (err) {
       console.warn('Error loading Mushaf page:', err);
+      return Promise.resolve();
     }
+  }
+
+  function loadPage(pageNum, options = {}) {
+    return goToPage(pageNum, options);
   }
 
   function renderPageVisual(pad, pageNum) {
@@ -6115,46 +6497,47 @@
     });
   }
 
-  function highlightActiveAyahPolygon() {
-    if (!dom.overlaySvg) return;
+  function highlightActiveAyahPolygon(opts) {
+    const skipQcfSync = !!(opts && opts.skipQcfSync);
+    if (dom.overlaySvg && dom.overlaySvg.childElementCount > 0) {
+      const isMaskedMode = MushafState.maskMode && MushafState.maskMode !== 'none';
 
-    const isMaskedMode = MushafState.maskMode && MushafState.maskMode !== 'none';
+      dom.overlaySvg.querySelectorAll('.ayah-poly').forEach(p => {
+        p.classList.remove('selected-ayah', 'reciting-ayah', 'word-tracking-ayah');
 
-    dom.overlaySvg.querySelectorAll('.ayah-poly').forEach(p => {
-      p.classList.remove('selected-ayah', 'reciting-ayah', 'word-tracking-ayah');
+        const s = p.getAttribute('data-surah');
+        const a = p.getAttribute('data-ayah');
+        const key = `${s}:${a}`;
 
-      const s = p.getAttribute('data-surah');
-      const a = p.getAttribute('data-ayah');
-      const key = `${s}:${a}`;
-
-      if (isMaskedMode) {
-        // في وضع إخفاء الآيات: البسملة في الفاتحة (1:1) أو أي آية نقر عليها المستخدم تظهر مكشوفة
-        if ((s === '1' && a === '1') || (MushafState.unmaskedVerses && MushafState.unmaskedVerses.has(key))) {
-          p.classList.add('unmasked-ayah');
+        if (isMaskedMode) {
+          if ((s === '1' && a === '1') || (MushafState.unmaskedVerses && MushafState.unmaskedVerses.has(key))) {
+            p.classList.add('unmasked-ayah');
+          } else {
+            p.classList.remove('unmasked-ayah');
+          }
         } else {
           p.classList.remove('unmasked-ayah');
         }
-      } else {
-        p.classList.remove('unmasked-ayah');
-      }
-    });
+      });
 
-    const activeEl = dom.overlaySvg.querySelector(
-      `#poly-${MushafState.activeSurahId}-${MushafState.activeAyahNum}`
-    );
-    if (activeEl) {
-      activeEl.classList.add(MushafState.isReciting ? 'reciting-ayah' : 'selected-ayah');
-      if (!isMaskedMode) {
-        activeEl.classList.add('unmasked-ayah');
-      } else if (isWordTrackingActive()) {
-        // الآية النشطة تُحجب كلمة كلمة بدل حجبها كاملة، وتنكشف كلماتها مع التسميع
-        activeEl.classList.add('word-tracking-ayah');
+      const activeEl = dom.overlaySvg.querySelector(
+        `#poly-${MushafState.activeSurahId}-${MushafState.activeAyahNum}`
+      );
+      if (activeEl) {
+        activeEl.classList.add(MushafState.isReciting ? 'reciting-ayah' : 'selected-ayah');
+        if (!isMaskedMode) {
+          activeEl.classList.add('unmasked-ayah');
+        } else if (isWordTrackingActive()) {
+          activeEl.classList.add('word-tracking-ayah');
+        }
       }
     }
 
     renderWordMasksForActiveAyah();
     renderWordErrorMarks();
-    syncQcfWordsDisplay();
+    if (!skipQcfSync) {
+      syncQcfWordsDisplay();
+    }
 
     if (ReciterPlayer.isPlaying && ReciterPlayer.currentSurah && ReciterPlayer.currentAyah) {
       startReciterWordTracking(ReciterPlayer.currentSurah, ReciterPlayer.currentAyah);
@@ -6203,7 +6586,43 @@
     }
   }
 
-  function setupInitialActiveAyahForPage() {
+  function setupInitialActiveAyahForPage(options = {}) {
+    const reqSurah = options && options.targetSurah ? parseInt(options.targetSurah, 10) : 0;
+    const reqAyah = options && options.targetAyah ? parseInt(options.targetAyah, 10) : 0;
+
+    if (reqSurah && reqAyah) {
+      // الآية المستهدفة مظللة بالفعل أثناء رسم الصفحة؛ حدّث بيانات الكلمات من الذاكرة فوراً دون إعادة جلب
+      selectActiveAyah(reqSurah, reqAyah, !!options.scrollToTarget, { skipQcfSync: true });
+      if (options.scrollToTarget && dom.qcfContainer) {
+        const targetContainer = dom.qcfContainer.querySelector(
+          `.ayah-container[data-verse-key="${reqSurah}:${reqAyah}"], .qcf-word[data-surah="${reqSurah}"][data-ayah="${reqAyah}"]`
+        );
+        if (targetContainer && typeof targetContainer.scrollIntoView === 'function') {
+          try { targetContainer.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (_) { }
+        }
+      }
+      return;
+    }
+
+    if (MushafState.pageQcfWords && MushafState.pageQcfWords.length > 0) {
+      const existsOnWords = MushafState.pageQcfWords.some(w => {
+        const vk = w._vk || w.location || '';
+        const parts = vk.split(':');
+        return parseInt(parts[0], 10) === MushafState.activeSurahId && parseInt(parts[1], 10) === MushafState.activeAyahNum;
+      });
+      if (existsOnWords) {
+        selectActiveAyah(MushafState.activeSurahId, MushafState.activeAyahNum, false, { skipQcfSync: true });
+        return;
+      }
+      const firstW = MushafState.pageQcfWords[0];
+      const sId = parseInt(firstW.surah || (firstW._vk ? firstW._vk.split(':')[0] : 0), 10);
+      const aId = parseInt(firstW.ayah || (firstW._vk ? firstW._vk.split(':')[1] : 0), 10);
+      if (sId && aId) {
+        selectActiveAyah(sId, aId, false);
+        return;
+      }
+    }
+
     if (MushafState.pagePolygons && MushafState.pagePolygons.length > 0) {
       const existsOnPage = MushafState.pagePolygons.some(
         p => p.surahNumber === MushafState.activeSurahId && p.ayahNumber === MushafState.activeAyahNum
@@ -6212,14 +6631,7 @@
         const first = MushafState.pagePolygons[0];
         selectActiveAyah(first.surahNumber, first.ayahNumber, false);
       } else {
-        selectActiveAyah(MushafState.activeSurahId, MushafState.activeAyahNum, false);
-      }
-    } else if (MushafState.pageQcfWords && MushafState.pageQcfWords.length > 0) {
-      const firstW = MushafState.pageQcfWords[0];
-      const sId = parseInt(firstW.surah || (firstW._vk ? firstW._vk.split(':')[0] : 0), 10);
-      const aId = parseInt(firstW.ayah || (firstW._vk ? firstW._vk.split(':')[1] : 0), 10);
-      if (sId && aId) {
-        selectActiveAyah(sId, aId, false);
+        selectActiveAyah(MushafState.activeSurahId, MushafState.activeAyahNum, false, { skipQcfSync: true });
       }
     }
   }
@@ -6395,26 +6807,21 @@
 
   // --- AYAH SELECTION & IN-MEMORY WORD MATCHING ---
 
-  async function selectActiveAyah(surahId, ayahNum, shouldScroll) {
+  async function selectActiveAyah(surahId, ayahNum, shouldScroll, opts) {
     MushafState.activeSurahId = parseInt(surahId, 10);
     MushafState.activeAyahNum = parseInt(ayahNum, 10);
 
-    highlightActiveAyahPolygon();
+    highlightActiveAyahPolygon(opts);
     updateRecitationActiveAyahInfo();
     highlightCurrentSurahInDrawer();
 
-    // Load words of this Ayah in memory
+    // Load words of this Ayah synchronously when text is already in memory
     await loadAyahWords(surahId, ayahNum);
-
-    // المشغل الزجاجي مثبت عائماً فوق الصفحة ولا يحتاج لتمرير الشاشة
-    // if (shouldScroll && dom.floatingControls) {
-    //   dom.floatingControls.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    // }
   }
 
   function updateRecitationActiveAyahInfo() {
     if (!dom.activeAyahMeta) return;
-    const surahObj = window.getSurahById ? window.getSurahById(MushafState.activeSurahId) : null;
+    const surahObj = getSurahFastById(MushafState.activeSurahId) || (window.getSurahById ? window.getSurahById(MushafState.activeSurahId) : null);
     const sName = surahObj ? surahObj.name : `السورة ${MushafState.activeSurahId}`;
     dom.activeAyahMeta.textContent = `سورة ${sName} | الآية ${MushafState.activeAyahNum}`;
   }
@@ -6429,6 +6836,9 @@
     if (localQuranTextMap && localQuranTextMap[verseKey]) {
       return localQuranTextMap[verseKey];
     }
+    if (verseMetaMap && verseMetaMap.has(verseKey)) {
+      return verseMetaMap.get(verseKey).text;
+    }
     if (MushafState.verseTextCache && MushafState.verseTextCache.has(verseKey)) {
       return MushafState.verseTextCache.get(verseKey);
     }
@@ -6437,6 +6847,22 @@
       const txt = foundInPage.text_imlaei || foundInPage.text_uthmani_simple;
       if (MushafState.verseTextCache) MushafState.verseTextCache.set(verseKey, txt);
       return txt;
+    }
+    if (MushafState.pageQcfWords && MushafState.pageQcfWords.length > 0) {
+      const wordsTxt = [];
+      for (let i = 0; i < MushafState.pageQcfWords.length; i++) {
+        const w = MushafState.pageQcfWords[i];
+        if (!w || w.char_type_name === 'end') continue;
+        const vk = w._vk || w.location || '';
+        if (vk === verseKey || vk.indexOf(verseKey + ':') === 0) {
+          if (w.text_imlaei) wordsTxt.push(w.text_imlaei);
+        }
+      }
+      if (wordsTxt.length > 0) {
+        const assembled = wordsTxt.join(' ');
+        if (MushafState.verseTextCache) MushafState.verseTextCache.set(verseKey, assembled);
+        return assembled;
+      }
     }
     if (MushafState.targetWords && MushafState.targetWords.length > 0) {
       return MushafState.targetWords.map(w => w.original).join(' ');
@@ -8014,24 +8440,25 @@
   function onTabActivated() {
     if (!dom.qcfContainer) return;
     const curPage = MushafState.currentPage || 1;
+    scheduleEagerPreindex();
     const hasMounted = Boolean(dom.qcfContainer.querySelector('.qcf-page-column'));
     if (!hasMounted) {
-      loadPage(curPage, { noAnimation: true });
+      goToPage(curPage, { noAnimation: true, instantJump: true });
       return;
     }
     adjustQcfFontSize();
     fitSurahHeaders();
-    requestAnimationFrame(() => {
-      adjustQcfFontSize();
-      fitSurahHeaders();
-    });
     preloadAdjacentPages(curPage);
   }
 
+  window.goToPage = goToPage;
   window.MushafViewer = {
     init: initMushaf,
-    loadPage: loadPage,
+    goToPage: goToPage,
+    loadPage: goToPage,
     onTabActivated: onTabActivated,
+    prewarmIndex: scheduleEagerPreindex,
+    searchQuran: handleUniversalDrawerSearch,
     getState: () => MushafState,
     normalizeText: normalizeArabicText,
     startRecitation: startRecitation,

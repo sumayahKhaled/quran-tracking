@@ -1,5 +1,5 @@
 // Service Worker for Offline Quran Tracker (Tibyan)
-const CACHE_NAME = 'seraj-quran-cache-v219';
+const CACHE_NAME = 'seraj-quran-cache-v220';
 const AUDIO_CACHE_NAME = 'seraj-audio-cache-v2';
 
 const CORE_ASSETS = [
@@ -87,8 +87,8 @@ self.addEventListener('fetch', (event) => {
 
   const reqUrl = new URL(event.request.url);
 
-  // ملفات المصحف وخطوطه المدمجة محلياً: Cache First للاستجابة الفورية الصامتة (0ms)
-  if (reqUrl.pathname.includes('/assets/qcf/') || reqUrl.pathname.includes('/data/pages/')) {
+  // ملفات المصحف وخطوطه وبيانات السور والآيات المدمجة محلياً: Cache First للاستجابة الفورية (0ms)
+  if (reqUrl.pathname.includes('/assets/qcf/') || reqUrl.pathname.includes('/data/')) {
     event.respondWith(
       caches.match(event.request, { ignoreSearch: true }).then((cached) => {
         if (cached) return cached;

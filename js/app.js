@@ -1252,15 +1252,28 @@
     }
 
     const surahList = (typeof window !== 'undefined' && window.QURAN_SURAHS) || (typeof QURAN_SURAHS !== 'undefined' ? QURAN_SURAHS : []);
+    if (!window._surahByIdCache && surahList.length > 0) {
+      const byId = new Map();
+      const byName = new Map();
+      for (let i = 0; i < surahList.length; i++) {
+        const s = surahList[i];
+        byId.set(s.id, s);
+        byName.set(s.name, s);
+      }
+      window._surahByIdCache = byId;
+      window._surahByNameCache = byName;
+    }
 
     function findSurah(nameOrId) {
       if (!nameOrId) return null;
       if (typeof nameOrId === 'number' || /^\d+$/.test(nameOrId)) {
         const id = parseInt(nameOrId, 10);
-        return surahList.find(s => s.id === id) || null;
+        return (window._surahByIdCache && window._surahByIdCache.get(id)) || surahList.find(s => s.id === id) || null;
       }
       const clean = String(nameOrId).replace(/^سورة\s+/, '').trim();
-      return surahList.find(s => s.name === clean || s.name === nameOrId) || null;
+      return (window._surahByNameCache && (window._surahByNameCache.get(clean) || window._surahByNameCache.get(nameOrId)))
+        || surahList.find(s => s.name === clean || s.name === nameOrId)
+        || null;
     }
 
     // 1. حصيلة الحفظ الجديد
@@ -9325,15 +9338,13 @@
 
     if (route === 'kahf') {
       try { localStorage.setItem('tibyan_mushaf_page', '293'); } catch (_) { }
+      if (window.MushafViewer && typeof window.MushafViewer.goToPage === 'function') {
+        window.MushafViewer.goToPage(293, { noAnimation: true, instantJump: true, targetSurah: 18, targetAyah: 1 });
+      } else if (window.MushafViewer && typeof window.MushafViewer.loadPage === 'function') {
+        window.MushafViewer.loadPage(293, { noAnimation: true });
+      }
       const mushafTabBtn = document.querySelector('.nav-item-btn[data-tab="view-mushaf"]');
       if (mushafTabBtn) mushafTabBtn.click();
-      const openKahf = () => {
-        if (window.MushafViewer && typeof window.MushafViewer.loadPage === 'function') {
-          window.MushafViewer.loadPage(293, { noAnimation: true });
-        }
-      };
-      openKahf();
-      setTimeout(openKahf, 220);
       return;
     }
 
@@ -9750,6 +9761,16 @@
   function initAppSubsystems() {
     initUnifiedPlanSettings();
     initSmartNotifications();
+    const warmMushaf = () => {
+      if (window.MushafViewer && typeof window.MushafViewer.prewarmIndex === 'function') {
+        window.MushafViewer.prewarmIndex();
+      }
+    };
+    if (typeof window.requestIdleCallback === 'function') {
+      window.requestIdleCallback(warmMushaf, { timeout: 600 });
+    } else {
+      setTimeout(warmMushaf, 200);
+    }
   }
 
   if (document.readyState === 'loading') {
