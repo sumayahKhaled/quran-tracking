@@ -1389,9 +1389,14 @@
     if (isTathbeet) {
       localStorage.removeItem('seraj_tathbeet_cleared');
       localStorage.setItem('seraj_active_tathbeet_surah', curSurah.name);
-      localStorage.setItem('seraj_tathbeet_mode', 'true');
+      if (window.AppState && window.AppState.isConsolidationMode) {
+        localStorage.setItem('seraj_tathbeet_mode', 'true');
+      } else {
+        localStorage.removeItem('seraj_tathbeet_mode');
+      }
     } else {
       localStorage.removeItem('seraj_active_tathbeet_surah');
+      if (window.AppState) window.AppState.isConsolidationMode = false;
       localStorage.removeItem('seraj_tathbeet_mode');
     }
     window.AppState.reverseMemorizationOrder = (profile.memorization.direction === 'nas_to_fatihah');
@@ -1405,9 +1410,13 @@
 
       const qSelect = document.getElementById('quarterSurahSelect');
       if (qSelect) {
-        qSelect.value = String(isTathbeet ? curSurah.id : gen.previousSurahId);
-        if (typeof window.applyQuarterSelection === 'function' && (isTathbeet || localStorage.getItem('seraj_tathbeet_cleared') !== 'true')) {
-          window.applyQuarterSelection();
+        if (typeof window.populateQuarterSurahSelect === 'function' && qSelect.options && qSelect.options.length === 0) {
+          window.populateQuarterSurahSelect();
+        }
+        const targetConsId = String(isTathbeet ? curSurah.id : gen.previousSurahId);
+        qSelect.value = targetConsId;
+        if (typeof window.applyQuarterSelection === 'function' && qSelect.value === targetConsId && ((isTathbeet && window.AppState && window.AppState.isConsolidationMode) || (!isTathbeet && localStorage.getItem('seraj_tathbeet_cleared') !== 'true'))) {
+          window.applyQuarterSelection(false);
         }
       }
     }

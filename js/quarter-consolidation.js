@@ -300,8 +300,10 @@ function getLocalDateISO(d = new Date()) {
     } catch (_) { }
 
     if (window.AppState) {
+      window.AppState.isConsolidationMode = false;
       window.AppState.tathbeetState = window.AppState.tathbeetState || {};
       window.AppState.tathbeetState.isCleared = true;
+      window.AppState.tathbeetState.isConsolidationMode = false;
       window.AppState.tathbeetState.activeSurah = null;
       window.AppState.tathbeetState.activeSurahId = null;
     }
@@ -349,7 +351,12 @@ function getLocalDateISO(d = new Date()) {
     const fromDateInput = document.getElementById('quarterFromDate');
     const toDateInput = document.getElementById('quarterToDate');
 
-    const sId = surahSelect ? parseInt(surahSelect.value, 10) : 1;
+    if (surahSelect && surahSelect.options && surahSelect.options.length === 0) {
+      populateQuarterSurahSelect();
+    }
+
+    const parsedId = surahSelect ? parseInt(surahSelect.value, 10) : NaN;
+    const sId = (!isNaN(parsedId) && parsedId > 0) ? parsedId : (currentSurahId || 1);
     const sObj = (typeof window.getSurahById === 'function') ? window.getSurahById(sId) : null;
     const sName = sObj ? sObj.name : 'الفاتحة';
     const totalVerses = sObj ? sObj.verses : 7;
@@ -824,16 +831,19 @@ function getLocalDateISO(d = new Date()) {
     });
 
     if (allDone) {
-      // إنجاز تثبيت السورة بالكامل!
-      const sObj = (typeof window.getSurahById === 'function') ? window.getSurahById(currentSurahId) : null;
-      const sName = sObj ? sObj.name : 'السورة';
-
-      if (window.showToast) {
-        window.showToast(`ما شاء الله، ثبتّت سورة ${sName} بالكامل`);
+      if (typeof window.completeSurahConsolidationAndAdvance === 'function') {
+        window.completeSurahConsolidationAndAdvance(currentSurahId);
+        return true;
       }
 
-      // 1. نقل السورة المثبتة (مثلاً الأنفال) إلى قائمة المراجعة الدورية تلقائياً
+      // مسار احتياطي إذا لم تُحمّل الدالة المركزية
+      const sObj = (typeof window.getSurahById === 'function') ? window.getSurahById(currentSurahId) : null;
+      const sName = sObj ? sObj.name : 'السورة';
+      if (window.showToast) {
+        window.showToast(`عاش، تمّيت تثبيت سورة ${sName} بنجاح، وانتقلنا الحين للسورة الجديدة.`);
+      }
       if (window.AppState) {
+        window.AppState.isConsolidationMode = false;
         if (!window.AppState.completedSurahs) window.AppState.completedSurahs = [];
         const dNow = new Date();
         const todayIso = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, '0')}-${String(dNow.getDate()).padStart(2, '0')}`;
@@ -845,25 +855,8 @@ function getLocalDateISO(d = new Date()) {
             completedOn: (window.AppState.selectedDate || todayIso)
           });
         }
-
-        // تحديث البروفايل وإعادة توزيع جدول المراجعة الدورية
-        let profile = null;
-        try {
-          profile = JSON.parse(localStorage.getItem('tibyan_user_profile'));
-        } catch (_) { }
-
-        if (profile) {
-          // السورة المثبتة تصبح جزءاً معتمداً من رصيد المحفوظ والمراجعة
-          if (typeof window.applyProfileToAppState === 'function') {
-            window.applyProfileToAppState(profile);
-          }
-        }
-        if (typeof window.persistState === 'function') {
-          window.persistState();
-        }
-        if (typeof window.renderAll === 'function') {
-          window.renderAll();
-        }
+        if (typeof window.persistState === 'function') window.persistState();
+        if (typeof window.renderAll === 'function') window.renderAll();
       }
     }
     return allDone;

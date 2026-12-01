@@ -733,13 +733,14 @@ body {
 }
 
 .btn-completion-cons {
-  background: rgba(255, 255, 255, 0.18);
-  color: #ffffff;
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: var(--accent-gold, #d4a34d);
+  color: #14221d;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.16);
 }
 
 .btn-completion-cons:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: #e2b55f;
   transform: translateY(-1px);
 }
 
@@ -14848,4 +14849,208 @@ body.mushaf-theme-dark.mushaf-mutashabihat-mode .ayah-container[data-mutashabih=
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }
+}
+
+/* ======================================================
+   وضع تثبيت السورة المعزول (Isolated Consolidation Mode)
+   ====================================================== */
+body.is-consolidation-mode #sectionNewMemoCard,
+body.is-consolidation-mode #sectionPeriodicCard,
+body.is-consolidation-mode #sectionCustomTaskCard,
+body.is-consolidation-mode #sectionWeeklyExamCard,
+body.is-consolidation-mode #sectionWeeklyTestCard,
+body.is-consolidation-mode #prevPagesCard,
+body.is-consolidation-mode #restDayCard,
+body.is-consolidation-mode #dailyConsolidationTasksList {
+  display: none !important;
+}
+
+body.is-consolidation-mode #sectionConsolidationCard {
+  display: block !important;
+}
+
+.surah-official-card.is-consolidating {
+  border-color: rgba(212, 163, 77, 0.55);
+}
+
+.home-consolidation-quarters-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-consolidation-quarters-wrap[hidden] {
+  display: none !important;
+}
+
+.home-cons-summary-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(15, 118, 110, 0.08);
+  border: 1px solid rgba(15, 118, 110, 0.18);
+  font-size: 0.85rem;
+  font-weight: 400;
+  color: var(--text-primary);
+}
+
+.home-cons-summary-meta {
+  font-size: 0.78rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+}
+
+.home-cons-quarter-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--bg-soft, #f8fafc);
+  border: 1px solid var(--border-color);
+  transition: border-color 0.2s ease, background 0.2s ease;
+}
+
+.home-cons-quarter-card.is-done {
+  background: rgba(16, 185, 129, 0.08);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.home-cons-quarter-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.home-cons-quarter-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.home-cons-quarter-title {
+  font-size: 0.9rem;
+  font-weight: 400;
+  color: var(--text-primary);
+}
+
+.home-cons-quarter-range {
+  font-size: 0.76rem;
+  font-weight: 300;
+  color: var(--text-secondary);
+}
+
+.home-cons-quarter-check-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1.5px solid var(--border-color);
+  background: var(--bg-card, #ffffff);
+  color: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+
+.home-cons-quarter-card.is-done .home-cons-quarter-check-btn {
+  background: #10b981;
+  border-color: #10b981;
+  color: #ffffff;
+}
+
+.home-cons-quarter-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.home-cons-step-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card, #ffffff);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 300;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.home-cons-step-btn.active {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.45);
+  color: #047857;
+  font-weight: 400;
+}
+
+.home-cons-rep-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  padding: 3px 8px;
+  border-radius: 9px;
+  background: var(--bg-card, #ffffff);
+  border: 1px solid var(--border-color);
+}
+
+.home-cons-rep-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(15, 118, 110, 0.1);
+  color: var(--primary, #0f766e);
+  font-size: 0.9rem;
+  font-weight: 400;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.home-cons-rep-val {
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--text-primary);
+  min-width: 30px;
+  text-align: center;
+}
+
+[data-theme="dark"] .home-cons-summary-banner {
+  background: rgba(20, 184, 166, 0.12);
+  border-color: rgba(45, 212, 191, 0.25);
+}
+
+[data-theme="dark"] .home-cons-quarter-card {
+  background: rgba(30, 41, 59, 0.7);
+}
+
+[data-theme="dark"] .home-cons-quarter-card.is-done {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+[data-theme="dark"] .home-cons-step-btn,
+[data-theme="dark"] .home-cons-rep-box,
+[data-theme="dark"] .home-cons-quarter-check-btn {
+  background: #1e293b;
+}
+
+[data-theme="dark"] .home-cons-step-btn.active {
+  background: rgba(16, 185, 129, 0.22);
+  color: #6ee7b7;
 }

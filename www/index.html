@@ -188,122 +188,43 @@
                 <div id="gregorianDateText" style="display:none;"></div>
             </div>
 
-            <!-- مسار التتبع المزدوج: بطاقتان قابلتان للسحب (المسار العادي + مسار قسم التثبيت) -->
-            <div class="surah-carousel-container" role="region" aria-label="بطاقتا تتبع الخطة والتثبيت">
-                <div id="surahCardsCarouselTrack" class="surah-cards-track" dir="ltr">
-                    <!-- البطاقة 1: المسار العادي (تتبع خطة الحفظ) -->
-                    <section id="normalSurahCard" class="surah-official-card surah-carousel-slide" dir="rtl"
-                        aria-label="بيانات السورة الحالية">
-                        <div class="surah-header-row">
-                            <div class="surah-title-meta">
-                                <span id="currentSurahTypeLabel" class="surah-title-label">المسار العادي | السورة
-                                    المقررة</span>
-                                <div id="currentSurahName" class="surah-name-text">سورة البقرة</div>
-                            </div>
-                            <div class="surah-stats-badge">
-                                <div id="currentSurahPercent" class="surah-percent-val">0%</div>
-                                <div id="currentSurahRatio" class="surah-ratio-val">0 من 0 آية</div>
-                            </div>
-                        </div>
-
-                        <div class="surah-bar-outer">
-                            <div id="currentSurahFill" class="surah-bar-fill" style="width: 0%;"></div>
-                        </div>
-
-                        <div class="surah-footer-controls">
-                            <div id="currentSurahStatusText" class="surah-summary-text">
-                                تم حفظ <strong>0</strong> آية (المتبقي: <strong>0</strong> آية)
-                            </div>
-                            <div class="surah-action-buttons">
-                                <button id="quickAdd1Verse" class="btn-verse-step" type="button">+1 آية</button>
-                                <button id="quickAdd5Verses" class="btn-verse-step" type="button">+5 آيات</button>
-                            </div>
-                        </div>
-
-                        <!-- زرّا إتمام السورة 100%: الانتقال للتثبيت أو الانتقال للسورة الجديدة -->
-                        <div id="surahCompletionActionsRow" class="surah-completion-actions" style="display: none;">
-                            <button id="btnGoToConsolidation" class="btn-completion-action btn-completion-cons"
-                                type="button">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                                    style="width:16px;height:16px;">
-                                    <path d="M12 20h9"></path>
-                                    <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
-                                </svg>
-                                <span>بدء التثبيت</span>
-                            </button>
-                            <button id="btnGoToNextSurah" class="btn-completion-action btn-completion-next"
-                                type="button">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
-                                    style="width:16px;height:16px;">
-                                    <polygon points="5 4 15 12 5 20 5 4"></polygon>
-                                    <line x1="19" y1="5" x2="19" y2="19"></line>
-                                </svg>
-                                <span id="btnGoToNextSurahLabel">السورة التالية</span>
-                            </button>
-                        </div>
-                    </section>
-
-                    <!-- البطاقة 2: مسار قسم التثبيت (التثبيت بالأرباع) -->
-                    <section id="tathbeetSurahCard" class="surah-official-card surah-carousel-slide" dir="rtl"
-                        aria-label="تتبع مسار قسم التثبيت">
-                        <div class="surah-header-row">
-                            <div class="surah-title-meta tathbeet-title-meta">
-                                <span id="tathbeetCardTypeLabel" class="surah-title-label">مسار قسم التثبيت</span>
-                                <div class="surah-name-menu-wrap card-name-menu-wrap">
-                                    <button type="button" id="tathbeetCardSurahName"
-                                        class="surah-name-text surah-name-action-trigger" aria-haspopup="menu"
-                                        aria-expanded="false">سورة الفاتحة</button>
-                                    <div id="tathbeetCardNameMenu" class="surah-name-action-menu card-menu" role="menu"
-                                        style="display: none;">
-                                        <button type="button" id="btnRemoveCardTathbeetSurah"
-                                            class="surah-name-action-item danger" role="menuitem">
-                                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none"
-                                                stroke="currentColor" stroke-width="2" aria-hidden="true">
-                                                <polyline points="3 6 5 6 21 6"></polyline>
-                                                <path
-                                                    d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2">
-                                                </path>
-                                            </svg>
-                                            <span>حذف السورة</span>
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="surah-stats-badge">
-                                <div id="tathbeetCardPercent" class="surah-percent-val">0%</div>
-                                <div id="tathbeetCardRatio" class="surah-ratio-val">0 من 1 أرباع</div>
-                            </div>
-                        </div>
-
-                        <div class="surah-bar-outer">
-                            <div id="tathbeetCardFill" class="surah-bar-fill" style="width: 0%;"></div>
-                        </div>
-
-                        <div class="surah-footer-controls">
-                            <div id="tathbeetCardStatusText" class="surah-summary-text">
-                                إتقان <strong>0</strong> من <strong>1</strong> أرباع
-                            </div>
-                            <div class="surah-action-buttons tathbeet-card-actions">
-                                <button id="btnOpenTathbeetCardPage" class="btn-verse-step" type="button">صفحة
-                                    التثبيت</button>
-                            </div>
-                        </div>
-                    </section>
+            <!-- بطاقة المسار النشط الوحيدة (Single Active Card) -->
+            <section id="normalSurahCard" class="surah-official-card" dir="rtl" aria-label="بيانات السورة الحالية">
+                <div class="surah-header-row">
+                    <div class="surah-title-meta">
+                        <span id="currentSurahTypeLabel" class="surah-title-label">السورة المقررة</span>
+                        <div id="currentSurahName" class="surah-name-text">سورة البقرة</div>
+                    </div>
+                    <div class="surah-stats-badge">
+                        <div id="currentSurahPercent" class="surah-percent-val">0%</div>
+                        <div id="currentSurahRatio" class="surah-ratio-val">0 من 0 آية</div>
+                    </div>
                 </div>
 
-                <!-- مؤشرات التبديل والسحب بين البطاقتين -->
-                <div class="surah-carousel-dots" role="tablist" aria-label="التنقل بين المسار العادي وقسم التثبيت">
-                    <button type="button" class="surah-carousel-dot active" data-slide="0" role="tab"
-                        aria-selected="true">
-                        <span class="dot-pip"></span>
-                        <span>المسار العادي</span>
-                    </button>
-                    <button type="button" class="surah-carousel-dot" data-slide="1" role="tab" aria-selected="false">
-                        <span class="dot-pip"></span>
-                        <span>قسم التثبيت</span>
+                <div class="surah-bar-outer">
+                    <div id="currentSurahFill" class="surah-bar-fill" style="width: 0%;"></div>
+                </div>
+
+                <div class="surah-footer-controls">
+                    <div id="currentSurahStatusText" class="surah-summary-text">
+                        سورة البقرة — تم حفظ <strong>0</strong> آية
+                    </div>
+                    <div id="surahVerseStepButtons" class="surah-action-buttons">
+                        <button id="quickAdd1Verse" class="btn-verse-step" type="button">+1 آية</button>
+                        <button id="quickAdd5Verses" class="btn-verse-step" type="button">+5 آيات</button>
+                    </div>
+                    <div id="surahExitConsWrap" class="surah-action-buttons" hidden>
+                        <button id="btnExitConsolidation" class="btn-verse-step" type="button">إيقاف التثبيت</button>
+                    </div>
+                </div>
+
+                <!-- زر بدء التثبيت المعزول (كلمتان فقط) -->
+                <div id="surahCompletionActionsRow" class="surah-completion-actions">
+                    <button id="btnGoToConsolidation" class="btn-completion-action btn-completion-cons" type="button">
+                        <span>بدء التثبيت</span>
                     </button>
                 </div>
-            </div>
+            </section>
 
             <!-- بطاقة يوم الراحة (تظهر عند إلغاء تحديد كافة المهام لليوم) -->
             <div id="restDayCard" class="rest-day-card" role="region" aria-label="يوم راحة">
@@ -484,6 +405,8 @@
                 </div>
 
                 <div class="checklist-container">
+                    <!-- أرباع تثبيت السورة المعزولة (تظهر عند تفعيل وضع التثبيت) -->
+                    <div id="homeConsolidationQuartersWrap" class="home-consolidation-quarters-wrap" hidden></div>
                     <!-- قسم التثبيت اليدوي -->
                     <div id="manualConsolidationContainer" style="margin-bottom:12px;"></div>
                     <div id="dailyConsolidationTasksList" class="dynamic-section-tasks"></div>
