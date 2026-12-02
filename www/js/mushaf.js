@@ -5769,15 +5769,16 @@
     });
   }
 
-  // حساب أصغر مقاس خط مناسب وتوحيده بالتساوي بين الصفحتين المتقابلتين وكافة الأسطر الـ 15
+  // حساب أصغر مقاس خط مناسب وتوحيده بالتساوي بالاعتماد على أبعاد حاوية الصفحة المحكومة (وليس عرض الشاشة الكلي)
   function adjustQcfFontSize(container = dom.qcfContainer) {
     if (!container) return;
-    const h = container.clientHeight || (dom.qcfContainer ? dom.qcfContainer.clientHeight : 0) || (dom.pageWrapper ? dom.pageWrapper.clientHeight : 0) || window.innerHeight;
-    const totalW = container.clientWidth || (dom.qcfContainer ? dom.qcfContainer.clientWidth : 0) || (dom.pageWrapper ? dom.pageWrapper.clientWidth : 0) || window.innerWidth;
+    const isLandscape = isLandscapeMode();
+    const fallbackMaxW = isLandscape ? Math.min(920, window.innerWidth) : Math.min(560, window.innerWidth);
+    const h = container.clientHeight || (dom.qcfContainer ? dom.qcfContainer.clientHeight : 0) || (dom.pageWrapper ? dom.pageWrapper.clientHeight : 0) || Math.round(fallbackMaxW * 1.48);
+    const totalW = container.clientWidth || (dom.qcfContainer ? dom.qcfContainer.clientWidth : 0) || (dom.pageWrapper ? dom.pageWrapper.clientWidth : 0) || fallbackMaxW;
     if (h <= 0 || totalW <= 0) return;
 
-    const isLandscape = isLandscapeMode();
-    const rawW = isLandscape ? Math.floor((totalW - 20) / 2) : totalW;
+    const rawW = isLandscape ? Math.floor((totalW - 20) / 2) : Math.min(560, totalW);
 
     const firstCol = container.querySelector('.qcf-page-column');
     let defaultPadH = 32;
@@ -5787,12 +5788,12 @@
       defaultPadH = (parseFloat(cs.paddingLeft) || 16) + (parseFloat(cs.paddingRight) || 16);
       defaultPadV = (parseFloat(cs.paddingTop) || 20) + (parseFloat(cs.paddingBottom) || 16);
     } else {
-      defaultPadV = Math.max(32, Math.min(52, h * 0.05));
+      defaultPadV = Math.max(24, Math.min(48, h * 0.05));
     }
 
     const computeInitialTargetForDims = (colW, colH) => {
-      const lineH = isLandscape ? (colH - 16) / 15 : colH / 15;
-      return Math.max(13, Math.min(+(lineH * 0.64).toFixed(1), +(colW / 13.6).toFixed(1)));
+      const lineH = isLandscape ? (colH - 12) / 15 : colH / 15;
+      return Math.max(13, Math.min(+(lineH * 0.65).toFixed(1), +(colW / 13.4).toFixed(1), 31));
     };
 
     const applyUniformFontSize = (sz) => {
