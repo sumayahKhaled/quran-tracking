@@ -2604,6 +2604,10 @@
     }).catch(() => { });
   }
 
+  const SILENCE_THRESHOLD_DB45 = Math.pow(10, -45 / 20); // عتبة القص -45dB
+  const LOOKAHEAD_LEAD_SEC = 1.5; // الجدولة المسبقة قبل نهاية الآية بـ 1.5 ثانية
+  const CROSSFADE_SEC = 0.015; // تداخل صوتي ناعم 15ms عند الوضع المتصل (0 ث)
+
   const ReciterPlayer = {
     audioElement: new Audio(),
     preloadAudio: new Audio(),
@@ -2611,11 +2615,19 @@
     ctx: null,
     gainNode: null,
     currentSource: null,
+    currentBuffer: null,
+    currentStartCtxTime: 0,
+    currentOffsetSec: 0,
+    scheduledNext: null,
+    lookaheadTimer: null,
+    _handoffTimer: null,
     fallbackAudio: new Audio(),
     isPlaying: false,
     isPaused: false,
     pausedSurah: null,
     pausedAyah: null,
+    pausedOffsetSec: 0,
+    pausedBuffer: null,
     nextVerseTimer: null,
     currentSurah: 1,
     currentAyah: 1,
@@ -2623,7 +2635,7 @@
     ayahRepeatCount: 1,
     ayahCurrentPlayed: 0,
     speed: 1.0,
-    versePauseMs: 0, // تلاوة متصلة وسلسة دائماً بدون توقف
+    versePauseMs: 0, // متصل (0 ث) تلقائياً
     masterRepeatEnabled: false,
     repeatMode: 'ayah',
     unifiedRepeatCount: 2,
@@ -2661,10 +2673,10 @@
     }
   }
 
-  const FADE_SEC = 0.015; // تلاشي 15ms
+  const FADE_SEC = CROSSFADE_SEC; // تلاشي 15ms
 
-  // مصدر صوتي بعقدة جين خاصة به لإتاحة التلاشي عند البدء/الإيقاف
-  function createFadeSource(buffer, fadeIn) {
+  // مصدر صوتي بعقدة جين خاصة به لإتاحة التلاشي والتداخل الناعم
+  function createFadeSource(buffer, fadeIn, atCtxTime = null) {
     const ctx = ReciterPlayer.ctx;
     const src = ctx.createBufferSource();
     const g = ctx.createGain();
@@ -2674,9 +2686,11 @@
     g.connect(ReciterPlayer.gainNode);
     src._g = g;
     if (fadeIn) {
-      const t = ctx.currentTime;
+      const t = (typeof atCtxTime === 'number') ? atCtxTime : ctx.currentTime;
       g.gain.setValueAtTime(0, t);
-      g.gain.linearRampToValueAtTime(1, t + FADE_SEC);
+      g.gain.linearRampToValueAtTime(1, t + CROSSFADE_SEC);
+    } else if (typeof atCtxTime === 'number') {
+      g.gain.setValueAtTime(1, atCtxTime);
     }
     return src;
   }
@@ -2687,6 +2701,10 @@
     try {
       src.onended = null;
       const ctx = ReciterPlayer.ctx;
+      if (!ctx) {
+        src.stop(0);
+        return;
+      }
       const t = ctx.currentTime;
       if (src._g) {
         src._g.gain.cancelScheduledValues(t);
@@ -2697,6 +2715,30 @@
         src.stop(0);
       }
     } catch (_) { }
+  }
+
+  function clearScheduledNextAudio(cancelSource = true) {
+    if (ReciterPlayer.lookaheadTimer) {
+      clearTimeout(ReciterPlayer.lookaheadTimer);
+      ReciterPlayer.lookaheadTimer = null;
+    }
+    if (ReciterPlayer._handoffTimer) {
+      clearTimeout(ReciterPlayer._handoffTimer);
+      ReciterPlayer._handoffTimer = null;
+    }
+    if (ReciterPlayer.scheduledNext) {
+      if (cancelSource && ReciterPlayer.scheduledNext.src) {
+        try {
+          ReciterPlayer.scheduledNext.src.onended = null;
+          const t = ReciterPlayer.ctx ? ReciterPlayer.ctx.currentTime : 0;
+          if (ReciterPlayer.scheduledNext.src._g && ReciterPlayer.ctx) {
+            ReciterPlayer.scheduledNext.src._g.gain.cancelScheduledValues(t);
+          }
+          ReciterPlayer.scheduledNext.src.stop(0);
+        } catch (_) { }
+      }
+      ReciterPlayer.scheduledNext = null;
+    }
   }
 
   function decodeAudioBufferSafely(arrayBuffer) {
@@ -2720,83 +2762,97 @@
     });
   }
 
+  // القص التلقائي للصمت (Auto-Trim Silence < -45dB من البداية والنهاية بدقة)
   function trimSilenceFromBuffer(buf) {
     if (!buf || !ReciterPlayer.ctx) return buf;
     try {
-      const channel = buf.getChannelData(0);
+      const numCh = buf.numberOfChannels || 1;
       const sr = buf.sampleRate;
-      const len = channel.length;
-      if (len < sr * 0.25) return buf;
+      const len = buf.length;
+      if (len < sr * 0.15) return buf;
 
-      // 1. حساب أعلى شدة للصوت لتحديد عتبة الكشف بدقة متناسبة مع التسجيل
+      const channels = [];
+      for (let c = 0; c < numCh; c++) {
+        channels.push(buf.getChannelData(c));
+      }
+
+      // فحص أقصى ذروة لضمان عدم قص الآيات ذات التسجيل الخافت
       let peak = 0;
-      for (let i = 0; i < len; i += 32) {
-        const v = Math.abs(channel[i]);
+      const primary = channels[0];
+      for (let i = 0; i < len; i += 24) {
+        const v = Math.abs(primary[i]);
         if (v > peak) peak = v;
       }
-      if (peak < 0.03) return buf; // صوت منخفض جداً - حفظ الملف الأصلي دون أدنى مساس بالنقاء
+      if (peak < SILENCE_THRESHOLD_DB45 * 2) return buf;
 
-      // عتبة كشف فائقة الحساسية لحماية مخارج الحروف الرقيقة والهمزات والمدود
-      const voiceThreshold = Math.max(0.002, Math.min(0.008, peak * 0.02));
-      const win = Math.floor(sr * 0.015); // 15ms نافذة فحص
+      // -45dB عتبة الصمت الدقيقة بالقياس الخطي (~0.005623)
+      const threshold = SILENCE_THRESHOLD_DB45;
+      const win = Math.max(16, Math.floor(sr * 0.003)); // نافذة فحص دقيقة 3ms
 
-      // 2. كشف بداية صوت الآية الفعلي مع هامش أمان واسع (40ms) يحفظ الحرف الأول وهمزة الوصل والقطع بنقاء تام
-      let start = 0;
-      for (let i = 0; i < len - win; i += win) {
-        let sum = 0;
-        for (let j = 0; j < win; j++) {
-          const s = channel[i + j];
-          sum += s * s;
+      const windowHasSpeech = (offset) => {
+        const limit = Math.min(len, offset + win);
+        for (let c = 0; c < numCh; c++) {
+          const data = channels[c];
+          let sumSq = 0;
+          let localPeak = 0;
+          const count = limit - offset;
+          for (let j = offset; j < limit; j++) {
+            const v = Math.abs(data[j]);
+            if (v > localPeak) localPeak = v;
+            sumSq += v * v;
+          }
+          const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+          if (localPeak >= threshold && rms >= threshold * 0.45) {
+            return true;
+          }
         }
-        if (Math.sqrt(sum / win) > voiceThreshold) {
-          start = Math.max(0, i - Math.floor(sr * 0.040));
+        return false;
+      };
+
+      // 1. كشف بداية أول حرف منطوق بدقة من الصفر
+      let firstVoiceIdx = 0;
+      for (let i = 0; i < len; i += win) {
+        if (windowHasSpeech(i)) {
+          firstVoiceIdx = i;
           break;
         }
       }
-      // إذا كانت بداية الصوت قريبة من أصل الملف (أقل من 45ms) يُترك الصوت كاملاً دون أي قص
-      if (start <= Math.floor(sr * 0.045)) {
-        start = 0;
-      }
+      const leadMargin = Math.floor(sr * 0.006); // 6ms هامش تلاشي يحمي الحرف الأول بدون صمت
+      const start = Math.max(0, firstVoiceIdx - leadMargin);
 
-      // 3. كشف نهاية صوت الآية الفعلي مع هامش أمان متسع (55ms) يحفظ المدود والصدى الطبيعي ونزول الصوت الرخيم
-      let end = len - 1;
-      for (let i = len - win; i >= 0; i -= win) {
-        let sum = 0;
-        for (let j = 0; j < win; j++) {
-          const s = channel[i + j];
-          sum += s * s;
-        }
-        if (Math.sqrt(sum / win) > voiceThreshold) {
-          end = Math.min(len - 1, i + win + Math.floor(sr * 0.055));
+      // 2. كشف نهاية آخر حركة/صوت بدقة من آخر العينة
+      let lastVoiceEnd = len - 1;
+      for (let i = Math.max(0, len - win); i >= start; i -= win) {
+        if (windowHasSpeech(i)) {
+          lastVoiceEnd = Math.min(len - 1, i + win - 1);
           break;
         }
       }
-      // إذا كانت نهاية الصوت قريبة من آخر الملف (أقل من 60ms) يُترك الصوت كاملاً
-      if (end >= len - Math.floor(sr * 0.060)) {
-        end = len - 1;
-      }
+      const tailMargin = Math.floor(sr * 0.008); // 8ms هامش يحفظ نهاية المدّ دون فجوة
+      const end = Math.min(len - 1, lastVoiceEnd + tailMargin);
 
       const trimLen = end - start + 1;
-      if (trimLen > sr * 0.2 && (start > 0 || end < len - 1)) {
-        const trimmed = ReciterPlayer.ctx.createBuffer(buf.numberOfChannels, trimLen, sr);
-        // تلاشي ناعم فائق النقاء (15ms Smooth Raised-Cosine Fade-In / Fade-Out) يمنع الطقطقة ويحفظ مخارج الحروف
-        const fadeSamples = Math.min(Math.floor(sr * 0.015), Math.floor(trimLen / 8));
-        for (let c = 0; c < buf.numberOfChannels; c++) {
-          const src = buf.getChannelData(c);
+      if (trimLen > sr * 0.12 && (start > 0 || end < len - 1)) {
+        const trimmed = ReciterPlayer.ctx.createBuffer(numCh, trimLen, sr);
+        const fadeInSamples = Math.min(Math.floor(sr * 0.006), Math.floor(trimLen / 10));
+        const fadeOutSamples = Math.min(Math.floor(sr * 0.008), Math.floor(trimLen / 10));
+        for (let c = 0; c < numCh; c++) {
+          const src = channels[c];
           const dst = trimmed.getChannelData(c);
           for (let i = 0; i < trimLen; i++) {
             let s = src[start + i];
-            if (i < fadeSamples) {
-              const t = i / fadeSamples;
+            if (fadeInSamples > 0 && i < fadeInSamples) {
+              const t = i / fadeInSamples;
               s *= (0.5 - 0.5 * Math.cos(Math.PI * t));
-            } else if (i > trimLen - fadeSamples) {
-              const t = (trimLen - i) / fadeSamples;
+            } else if (fadeOutSamples > 0 && i > trimLen - fadeOutSamples) {
+              const t = (trimLen - i) / fadeOutSamples;
               s *= (0.5 - 0.5 * Math.cos(Math.PI * t));
             }
             dst[i] = s;
           }
         }
         trimmed._leadTrimSec = start / sr;
+        trimmed._tailTrimSec = (len - 1 - end) / sr;
         return trimmed;
       }
     } catch (_) { }
@@ -2813,16 +2869,39 @@
     pauseSec: 1
   };
 
+  function getWebAudioElapsedSec() {
+    if (!ReciterPlayer.ctx || !ReciterPlayer.currentBuffer) return 0;
+    const speed = ReciterPlayer.speed || 1.0;
+    const elapsed = Math.max(0, ReciterPlayer.ctx.currentTime - ReciterPlayer.currentStartCtxTime);
+    return Math.min(
+      ReciterPlayer.currentBuffer.duration,
+      (ReciterPlayer.currentOffsetSec || 0) + (elapsed * speed)
+    );
+  }
+
   function applyReciterPlaybackRate(speedVal) {
     const parsed = parseFloat(speedVal);
     const rate = (!isNaN(parsed) && parsed >= 1.0 && parsed <= 2.0) ? parsed : 1.0;
-    ReciterPlayer.speed = rate;
 
-    if (ReciterPlayer.currentSource && ReciterPlayer.currentSource.playbackRate) {
+    if (ReciterPlayer.currentSource && ReciterPlayer.currentBuffer && ReciterPlayer.ctx && ReciterPlayer.isPlaying && !ReciterPlayer.isPaused) {
+      const curOffset = getWebAudioElapsedSec();
+      ReciterPlayer.currentOffsetSec = curOffset;
+      ReciterPlayer.currentStartCtxTime = ReciterPlayer.ctx.currentTime;
+      ReciterPlayer.speed = rate;
       try {
         ReciterPlayer.currentSource.playbackRate.value = rate;
       } catch (_) { }
+      clearScheduledNextAudio(true);
+      scheduleNextLookahead(ReciterPlayer.playSessionId);
+    } else {
+      ReciterPlayer.speed = rate;
+      if (ReciterPlayer.currentSource && ReciterPlayer.currentSource.playbackRate) {
+        try {
+          ReciterPlayer.currentSource.playbackRate.value = rate;
+        } catch (_) { }
+      }
     }
+
     if (ReciterPlayer.audioElement) {
       setupPreservePitch(ReciterPlayer.audioElement);
       ReciterPlayer.audioElement.playbackRate = rate;
@@ -3751,14 +3830,22 @@
     ReciterPlayer.isPaused = false;
     ReciterPlayer.pausedSurah = null;
     ReciterPlayer.pausedAyah = null;
+    ReciterPlayer.pausedOffsetSec = 0;
+    ReciterPlayer.pausedBuffer = null;
+    clearScheduledNextAudio(true);
+
     if (ReciterPlayer.nextVerseTimer) {
       clearTimeout(ReciterPlayer.nextVerseTimer);
       ReciterPlayer.nextVerseTimer = null;
     }
-    if (ReciterPlayer._handoffTimer) {
-      clearTimeout(ReciterPlayer._handoffTimer);
-      ReciterPlayer._handoffTimer = null;
+    if (ReciterPlayer.currentSource) {
+      fadeStopSource(ReciterPlayer.currentSource);
+      ReciterPlayer.currentSource = null;
     }
+    ReciterPlayer.currentBuffer = null;
+    ReciterPlayer.currentStartCtxTime = 0;
+    ReciterPlayer.currentOffsetSec = 0;
+
     if (ReciterPlayer.audioElement) {
       try {
         ReciterPlayer.audioElement.pause();
@@ -3784,16 +3871,190 @@
         ReciterPlayer.fallbackAudio.onended = null;
       } catch (_) { }
     }
-    if (ReciterPlayer.ctx) {
-      try {
-        ReciterPlayer.ctx.close();
-      } catch (_) { }
-      ReciterPlayer.ctx = null;
+  }
+
+  function peekNextPlaybackStep() {
+    const repCount = ReciterPlayer.ayahRepeatCount || 1;
+    const played = (ReciterPlayer.ayahCurrentPlayed || 0) + 1;
+    if (repCount === Infinity || played < repCount) {
+      return {
+        surah: ReciterPlayer.currentSurah,
+        ayah: ReciterPlayer.currentAyah,
+        isAyahRepeat: true,
+        isRangeLoop: false,
+        nextAyahPlayed: played,
+        nextRangePlayed: ReciterPlayer.rangeCurrentPlayed || 0
+      };
+    }
+
+    const savedPlayed = ReciterPlayer.ayahCurrentPlayed;
+    ReciterPlayer.ayahCurrentPlayed = repCount - 1;
+    const next = calculateNextVerse(ReciterPlayer.currentSurah, ReciterPlayer.currentAyah);
+    ReciterPlayer.ayahCurrentPlayed = savedPlayed;
+
+    if (!next) return null;
+    return {
+      surah: next.surah,
+      ayah: next.ayah,
+      isAyahRepeat: false,
+      isRangeLoop: !!next.isRangeLoop,
+      nextAyahPlayed: 0,
+      nextRangePlayed: next.isRangeLoop ? next.loopCount : (ReciterPlayer.rangeCurrentPlayed || 0)
+    };
+  }
+
+  function finishRecitationSession() {
+    stopCurrentPlayback();
+    ReciterPlayer.isPlaying = false;
+    ReciterPlayer.isPaused = false;
+    updateReciterUI();
+    clearAudioHighlight();
+    if (window.showToast) {
+      window.showToast(ReciterPlayer.ayahRangeEnabled ? 'خلصنا تكرار المقطع' : 'خلصت التلاوة');
     }
   }
 
-  async function playReciterAyah(surah, ayah, isRepeat = false) {
+  function attachWebAudioSourceLifecycle(src, sessionId) {
+    src.onended = () => {
+      if (ReciterPlayer.playSessionId !== sessionId || !ReciterPlayer.isPlaying || ReciterPlayer.isPaused) return;
+      if (ReciterPlayer.currentSource !== src) return;
+      // إذا لم تتم الجدولة المسبقة بعد (مثل الآية الأخيرة أو عدم توفر Buffer للآية التالية)
+      if (!ReciterPlayer.scheduledNext) {
+        onReciterVerseEnded();
+      }
+    };
+  }
+
+  function commitScheduledNextTransition(sessionId) {
+    if (ReciterPlayer.playSessionId !== sessionId || !ReciterPlayer.isPlaying || ReciterPlayer.isPaused) return;
+    const nextObj = ReciterPlayer.scheduledNext;
+    if (!nextObj) return;
+
+    ReciterPlayer._handoffTimer = null;
+    ReciterPlayer.scheduledNext = null;
+    ReciterPlayer.currentSource = nextObj.src;
+    ReciterPlayer.currentBuffer = nextObj.buffer;
+    ReciterPlayer.currentStartCtxTime = nextObj.startCtxTime;
+    ReciterPlayer.currentOffsetSec = 0;
+
+    ReciterPlayer.currentSurah = nextObj.surah;
+    ReciterPlayer.currentAyah = nextObj.ayah;
+    ReciterPlayer.ayahCurrentPlayed = nextObj.step.nextAyahPlayed;
+    ReciterPlayer.rangeCurrentPlayed = nextObj.step.nextRangePlayed;
+
+    attachWebAudioSourceLifecycle(nextObj.src, sessionId);
+
+    highlightAudioAyah(nextObj.surah, nextObj.ayah);
+    startReciterWordTracking(nextObj.surah, nextObj.ayah);
+
+    // تحديث الصفحة في الخلفية بدون مقاطعة الصوت المجدول على Web Audio
+    const targetPage = getAyahPageNumber(nextObj.surah, nextObj.ayah);
+    const isOnCurrentPage = MushafState.pagePolygons.some(
+      p => p.surahNumber === nextObj.surah && p.ayahNumber === nextObj.ayah
+    );
+    if (!isOnCurrentPage || (targetPage && !isPageCurrentlyVisible(targetPage))) {
+      const pageToLoad = targetPage || (nextObj.step.isRangeLoop && ReciterPlayer.ayahRangeStartPage) || (MushafState.currentPage + 1);
+      if (pageToLoad && pageToLoad >= 1 && pageToLoad <= 604 && !isPageCurrentlyVisible(pageToLoad)) {
+        loadPage(pageToLoad);
+      }
+    }
+
+    scheduleNextLookahead(sessionId);
+  }
+
+  async function prepareAndScheduleNextVerse(sessionId, anchorEndCtxTime) {
+    if (ReciterPlayer.playSessionId !== sessionId || !ReciterPlayer.isPlaying || ReciterPlayer.isPaused) return;
+    if (!ReciterPlayer.ctx || !ReciterPlayer.currentBuffer) return;
+
+    const nextStep = peekNextPlaybackStep();
+    if (!nextStep) return; // الآية الحالية هي الأخيرة
+
+    const reciter = ReciterPlayer.reciter;
+    const nextBuffer = await getAyahAudioBuffer(reciter, nextStep.surah, nextStep.ayah);
+    if (ReciterPlayer.playSessionId !== sessionId || !ReciterPlayer.isPlaying || ReciterPlayer.isPaused) return;
+
+    preloadUpcomingVerses(nextStep.surah, nextStep.ayah);
+    if (!nextBuffer || !ReciterPlayer.ctx) return;
+
+    const ctx = ReciterPlayer.ctx;
+    const speed = ReciterPlayer.speed || 1.0;
+    const pauseSec = Math.max(0, (ReciterPlayer.versePauseMs || 0) / 1000);
+    const useCrossfade = (pauseSec === 0);
+
+    const curAvailSec = Math.max(0.01, (ReciterPlayer.currentBuffer.duration * 0.25) / speed);
+    const nextAvailSec = Math.max(0.01, (nextBuffer.duration * 0.25) / speed);
+    const crossfadeSec = useCrossfade ? Math.min(CROSSFADE_SEC, curAvailSec, nextAvailSec) : 0;
+
+    // جدولة دقيقة على ساعة AudioContext.currentTime مع تداخل 15ms عند الوضع المتصل (0 ث)
+    const scheduledStartCtx = Math.max(ctx.currentTime + 0.005, anchorEndCtxTime - crossfadeSec + pauseSec);
+
+    if (crossfadeSec > 0 && ReciterPlayer.currentSource && ReciterPlayer.currentSource._g) {
+      try {
+        const gOut = ReciterPlayer.currentSource._g.gain;
+        gOut.cancelScheduledValues(scheduledStartCtx);
+        gOut.setValueAtTime(1, scheduledStartCtx);
+        gOut.linearRampToValueAtTime(0, scheduledStartCtx + crossfadeSec);
+      } catch (_) { }
+    }
+
+    const nextSrc = createFadeSource(nextBuffer, useCrossfade, scheduledStartCtx);
+    nextSrc.start(scheduledStartCtx, 0);
+
+    ReciterPlayer.scheduledNext = {
+      surah: nextStep.surah,
+      ayah: nextStep.ayah,
+      src: nextSrc,
+      buffer: nextBuffer,
+      startCtxTime: scheduledStartCtx,
+      step: nextStep
+    };
+
+    const delayMs = Math.max(0, (scheduledStartCtx - ctx.currentTime) * 1000);
+    if (ReciterPlayer._handoffTimer) clearTimeout(ReciterPlayer._handoffTimer);
+    ReciterPlayer._handoffTimer = setTimeout(() => {
+      commitScheduledNextTransition(sessionId);
+    }, delayMs);
+  }
+
+  function scheduleNextLookahead(sessionId) {
+    clearScheduledNextAudio(false);
+    if (ReciterPlayer.playSessionId !== sessionId || !ReciterPlayer.isPlaying || ReciterPlayer.isPaused) return;
+    if (!ReciterPlayer.ctx || !ReciterPlayer.currentBuffer) return;
+
+    const speed = ReciterPlayer.speed || 1.0;
+    const curOffset = getWebAudioElapsedSec();
+    const remainingWallSec = Math.max(0, (ReciterPlayer.currentBuffer.duration - curOffset) / speed);
+    const anchorEndCtxTime = ReciterPlayer.ctx.currentTime + remainingWallSec;
+    const lookaheadDelayMs = Math.max(0, (remainingWallSec - LOOKAHEAD_LEAD_SEC) * 1000);
+
+    ReciterPlayer.lookaheadTimer = setTimeout(() => {
+      prepareAndScheduleNextVerse(sessionId, anchorEndCtxTime);
+    }, lookaheadDelayMs);
+  }
+
+  function startWebAudioBuffer(buffer, startOffsetSec, sessionId) {
+    ensureAudioContext();
+    const ctx = ReciterPlayer.ctx;
+    if (!ctx || !buffer) return false;
+
+    const safeOffset = Math.max(0, Math.min(Math.max(0, buffer.duration - 0.02), startOffsetSec || 0));
+    const src = createFadeSource(buffer, safeOffset === 0, ctx.currentTime);
+    ReciterPlayer.currentSource = src;
+    ReciterPlayer.currentBuffer = buffer;
+    ReciterPlayer.currentStartCtxTime = ctx.currentTime;
+    ReciterPlayer.currentOffsetSec = safeOffset;
+    attachWebAudioSourceLifecycle(src, sessionId);
+
+    src.start(ctx.currentTime, safeOffset);
+    startReciterWordTracking(ReciterPlayer.currentSurah, ReciterPlayer.currentAyah);
+    scheduleNextLookahead(sessionId);
+    preloadUpcomingVerses(ReciterPlayer.currentSurah, ReciterPlayer.currentAyah);
+    return true;
+  }
+
+  async function playReciterAyah(surah, ayah, isRepeat = false, startOffsetSec = 0) {
     stopCurrentPlayback();
+    ensureAudioContext();
     const sessionId = ++ReciterPlayer.playSessionId;
 
     ReciterPlayer.currentSurah = surah;
@@ -3805,13 +4066,20 @@
     const reciter = (dom.mushafReciterSelect && dom.mushafReciterSelect.value) || 'Abdurrahmaan_As-Sudais_192kbps';
     ReciterPlayer.reciter = reciter;
     ReciterPlayer.isPlaying = true;
+    ReciterPlayer.isPaused = false;
     updateReciterUI();
     highlightAudioAyah(surah, ayah);
 
-    // جلب رابط الصوت (محلياً من الكاش أوفلاين أو عبر الإنترنت)
-    const audioUrl = await getAyahAudioUrl(reciter, surah, ayah);
+    // المسار الأساسي: Web Audio API مع قص الصمت (-45dB) والربط المتصل بـ Crossfade 15ms
+    const buffer = await getAyahAudioBuffer(reciter, surah, ayah);
+    if (ReciterPlayer.playSessionId !== sessionId || !ReciterPlayer.isPlaying) return;
 
-    // إذا تغيرت الجلسة أثناء جلب الرابط، إلغاء فوري لمنع تداخل أي صوت
+    if (buffer && ReciterPlayer.ctx && startWebAudioBuffer(buffer, startOffsetSec, sessionId)) {
+      return;
+    }
+
+    // خط الرجعة إذا تعذر فك ترميز Buffer (مثل روابط بدون CORS)
+    const audioUrl = await getAyahAudioUrl(reciter, surah, ayah);
     if (ReciterPlayer.playSessionId !== sessionId || !ReciterPlayer.isPlaying) return;
 
     const audio = ReciterPlayer.audioElement;
@@ -3870,6 +4138,7 @@
     }
 
     const reciter = ReciterPlayer.reciter;
+    getAyahAudioBuffer(reciter, targetSurah, targetAyah).catch(() => { });
     const nextUrl = await getAyahAudioUrl(reciter, targetSurah, targetAyah);
     if (!ReciterPlayer.isPlaying) return;
 
@@ -3886,7 +4155,27 @@
   }
 
   async function resumeOrPlayReciterAudio() {
-    // 1. هل هناك صوت متوقف مؤقتاً لنفس الآية؟ نستأنف من نفس اللحظة فوراً دون إعادة من البداية
+    ensureAudioContext();
+
+    // 1. استئناف مباشر من نفس الموضع عند الإيقاف المؤقت عبر Web Audio Buffer
+    if (ReciterPlayer.isPaused && ReciterPlayer.pausedBuffer && ReciterPlayer.pausedSurah) {
+      const sessionId = ++ReciterPlayer.playSessionId;
+      const buf = ReciterPlayer.pausedBuffer;
+      const offset = ReciterPlayer.pausedOffsetSec || 0;
+      ReciterPlayer.currentSurah = ReciterPlayer.pausedSurah;
+      ReciterPlayer.currentAyah = ReciterPlayer.pausedAyah || 1;
+      ReciterPlayer.pausedBuffer = null;
+      ReciterPlayer.pausedOffsetSec = 0;
+      ReciterPlayer.isPlaying = true;
+      ReciterPlayer.isPaused = false;
+      updateReciterUI();
+      highlightAudioAyah(ReciterPlayer.currentSurah, ReciterPlayer.currentAyah);
+      if (startWebAudioBuffer(buf, offset, sessionId)) {
+        return;
+      }
+    }
+
+    // 2. خط الرجعة عند الإيقاف المؤقت لعنصر <audio>
     if (ReciterPlayer.isPaused && ReciterPlayer.audioElement && ReciterPlayer.audioElement.src && !ReciterPlayer.audioElement.ended) {
       try {
         ReciterPlayer.isPlaying = true;
@@ -3901,7 +4190,7 @@
       }
     }
 
-    // 2. إذا لم يكن هناك صوت متوقف، ابدأ التشغيل من الآية المحددة
+    // 3. بدء تشغيل جديد من الآية المحددة
     ReciterPlayer.isPaused = false;
     const s = MushafState.activeSurahId || 1;
     let a;
@@ -3920,14 +4209,20 @@
   }
 
   function pauseReciterAudio() {
+    clearScheduledNextAudio(true);
     if (ReciterPlayer.nextVerseTimer) {
       clearTimeout(ReciterPlayer.nextVerseTimer);
       ReciterPlayer.nextVerseTimer = null;
     }
-    if (ReciterPlayer._handoffTimer) {
-      clearTimeout(ReciterPlayer._handoffTimer);
-      ReciterPlayer._handoffTimer = null;
+
+    const pausedBuf = ReciterPlayer.currentBuffer;
+    const pausedOff = pausedBuf ? getWebAudioElapsedSec() : 0;
+
+    if (ReciterPlayer.currentSource) {
+      fadeStopSource(ReciterPlayer.currentSource);
+      ReciterPlayer.currentSource = null;
     }
+    ReciterPlayer.currentBuffer = null;
 
     if (ReciterPlayer.audioElement) {
       try {
@@ -3940,8 +4235,9 @@
     ReciterPlayer.isPaused = true;
     ReciterPlayer.pausedSurah = ReciterPlayer.currentSurah;
     ReciterPlayer.pausedAyah = ReciterPlayer.currentAyah;
+    ReciterPlayer.pausedBuffer = pausedBuf;
+    ReciterPlayer.pausedOffsetSec = pausedOff;
     updateReciterUI();
-    // إبقاء الآية مظللة ليعرف المستخدم أين توقف تماماً
     if (ReciterPlayer.currentSurah && ReciterPlayer.currentAyah) {
       highlightAudioAyah(ReciterPlayer.currentSurah, ReciterPlayer.currentAyah);
     }
@@ -3962,14 +4258,7 @@
     // 2. حساب الآية التالية
     const next = calculateNextVerse(ReciterPlayer.currentSurah, ReciterPlayer.currentAyah);
     if (!next) {
-      stopCurrentPlayback();
-      ReciterPlayer.isPlaying = false;
-      ReciterPlayer.isPaused = false;
-      updateReciterUI();
-      clearAudioHighlight();
-      if (window.showToast) {
-        window.showToast(ReciterPlayer.ayahRangeEnabled ? 'خلصنا تكرار المقطع' : 'خلصت التلاوة');
-      }
+      finishRecitationSession();
       return;
     }
 
@@ -3986,8 +4275,7 @@
     if (!isOnCurrentPage || (targetPage && !isPageCurrentlyVisible(targetPage))) {
       const pageToLoad = targetPage || (next.isRangeLoop && ReciterPlayer.ayahRangeStartPage) || (MushafState.currentPage + 1);
       if (pageToLoad && pageToLoad >= 1 && pageToLoad <= 604 && !isPageCurrentlyVisible(pageToLoad)) {
-        await loadPage(pageToLoad);
-        if (!ReciterPlayer.isPlaying) return;
+        loadPage(pageToLoad);
       }
     }
 
@@ -4696,10 +4984,17 @@
         ));
 
         if (wordSpans.length > 0) {
-          const curTimeMs = (audio.currentTime || 0) * 1000;
-          const durationMs = (audio.duration && !isNaN(audio.duration) && audio.duration > 0)
-            ? (audio.duration * 1000)
+          const isWebAudio = !!(ReciterPlayer.currentBuffer && ReciterPlayer.ctx);
+          const curTimeMs = isWebAudio
+            ? (getWebAudioElapsedSec() * 1000)
+            : ((audio.currentTime || 0) * 1000);
+          const durationMs = isWebAudio
+            ? (ReciterPlayer.currentBuffer.duration * 1000)
+            : ((audio.duration && !isNaN(audio.duration) && audio.duration > 0) ? (audio.duration * 1000) : 0);
+          const leadTrimMs = (isWebAudio && ReciterPlayer.currentBuffer._leadTrimSec)
+            ? (ReciterPlayer.currentBuffer._leadTrimSec * 1000)
             : 0;
+          const segmentTimeMs = curTimeMs + leadTrimMs;
 
           let targetSpan = null;
 
@@ -4711,7 +5006,7 @@
             // التوقيت الدقيق لمقاطع القارئ
             for (let i = 0; i < verseSegments.length; i++) {
               const seg = verseSegments[i];
-              if (curTimeMs >= seg.startMs && curTimeMs < seg.endMs) {
+              if (segmentTimeMs >= seg.startMs && segmentTimeMs < seg.endMs) {
                 const pos = seg.wordPos; // 1-based index
                 targetSpan = wordSpans.find(sp => {
                   const p = parseInt(sp.getAttribute('data-word-idx'), 10);
@@ -4720,7 +5015,7 @@
                 break;
               }
             }
-            if (!targetSpan && curTimeMs >= (verseSegments[verseSegments.length - 1].endMs || 0)) {
+            if (!targetSpan && segmentTimeMs >= (verseSegments[verseSegments.length - 1].endMs || 0)) {
               targetSpan = wordSpans[wordSpans.length - 1];
             }
           }
