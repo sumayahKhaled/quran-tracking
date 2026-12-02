@@ -1460,10 +1460,19 @@
     const setConsolidationBtnVisible = (visible) => {
       if (completionRow) {
         completionRow.hidden = !visible;
+        if (visible) completionRow.removeAttribute('hidden');
+        else completionRow.setAttribute('hidden', '');
+        completionRow.classList.toggle('hidden', !visible);
         completionRow.style.display = visible ? 'flex' : 'none';
+        completionRow.style.borderTop = visible ? '' : 'none';
+        completionRow.style.marginTop = visible ? '' : '0';
+        completionRow.style.paddingTop = visible ? '' : '0';
       }
       if (btnGoToCons) {
         btnGoToCons.hidden = !visible;
+        if (visible) btnGoToCons.removeAttribute('hidden');
+        else btnGoToCons.setAttribute('hidden', '');
+        btnGoToCons.classList.toggle('hidden', !visible);
         btnGoToCons.style.display = visible ? 'inline-flex' : 'none';
       }
     };
@@ -1473,10 +1482,14 @@
       if (message) {
         phaseNoticeEl.textContent = message;
         phaseNoticeEl.hidden = false;
+        phaseNoticeEl.removeAttribute('hidden');
+        phaseNoticeEl.classList.remove('hidden');
         phaseNoticeEl.style.display = 'block';
       } else {
         phaseNoticeEl.textContent = '';
         phaseNoticeEl.hidden = true;
+        phaseNoticeEl.setAttribute('hidden', '');
+        phaseNoticeEl.classList.add('hidden');
         phaseNoticeEl.style.display = 'none';
       }
     };
@@ -1522,16 +1535,16 @@
       return;
     }
 
-    const total = Math.max(0, parseInt(config.totalVerses, 10) || 0);
-    const current = total > 0 ? Math.min(total, Math.max(0, parseInt(config.currentVerse, 10) || 0)) : 0;
-    const percent = total > 0 ? Math.min(100, Math.round((current / total) * 1000) / 10) : 0;
+    const totalAyahs = Math.max(0, parseInt(config.totalVerses, 10) || 0);
+    const savedAyahs = totalAyahs > 0 ? Math.min(totalAyahs, Math.max(0, parseInt(config.currentVerse, 10) || 0)) : 0;
+    const percent = totalAyahs > 0 ? Math.min(100, Math.round((savedAyahs / totalAyahs) * 1000) / 10) : 0;
     const sName = config.name || 'البقرة';
     const surahStatus = String(config.status || '').trim();
-    const isSurahCompleted100 = (total > 0 && current === total && percent >= 100);
-    const isFinalSurahAlreadyConsolidated = isSurahCompleted100
+    const isSurahFullyMemorized = savedAyahs >= totalAyahs && totalAyahs > 0;
+    const isFinalSurahAlreadyConsolidated = isSurahFullyMemorized
       && !getNextSurahInfo(sName)
       && !!(AppState.tathbeetState && AppState.tathbeetState.isCleared && getSurahTathbeetProgress(sName).isFinished);
-    const canShowConsolidationBtn = isSurahCompleted100
+    const canShowConsolidationBtn = isSurahFullyMemorized
       && !isFinalSurahAlreadyConsolidated
       && surahStatus !== 'new'
       && surahStatus !== 'consolidated'
@@ -1540,14 +1553,14 @@
     if (typeLabelEl) typeLabelEl.textContent = 'السورة المقررة';
     nameEl.textContent = `سورة ${sName}`;
     if (percentEl) percentEl.textContent = `${percent}%`;
-    if (ratioEl) ratioEl.textContent = `${current} من ${total} آية`;
+    if (ratioEl) ratioEl.textContent = `${savedAyahs} من ${totalAyahs} آية`;
     if (fillEl) fillEl.style.width = `${percent}%`;
     if (statusTextEl) {
-      statusTextEl.innerHTML = `سورة ${esc(sName)} — تم حفظ <strong>${current}</strong> آية`;
+      statusTextEl.innerHTML = `سورة ${esc(sName)} — تم حفظ <strong>${savedAyahs}</strong> آية`;
     }
     if (quickButtonsRow) {
-      quickButtonsRow.hidden = isSurahCompleted100;
-      quickButtonsRow.style.display = isSurahCompleted100 ? 'none' : 'flex';
+      quickButtonsRow.hidden = isSurahFullyMemorized;
+      quickButtonsRow.style.display = isSurahFullyMemorized ? 'none' : 'flex';
     }
     if (exitConsWrap) exitConsWrap.hidden = true;
 

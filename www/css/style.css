@@ -98,7 +98,12 @@ b:not(.qcf-line):not(.qcf-word) {
   font-weight: 400;
 }
 
-h1, h2, h3, h4, h5, h6,
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
 button,
 .btn,
 [class*="btn-"],
@@ -8963,6 +8968,7 @@ body.drawer-open-lock {
    تجاوب صفحة المصحف والمشغل السفلي على الآيباد والتابلت (iPad / Tablet)
    ========================================================================== */
 @media (min-width: 640px) {
+
   body.mushaf-tab-active .app-container,
   .app-container:has(#view-mushaf.active),
   #view-mushaf .mushaf-container {
