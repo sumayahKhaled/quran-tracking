@@ -696,8 +696,8 @@
     const consTasks = getCustomDailyTasks('consolidation');
     const revTasks = getCustomDailyTasks('review');
 
-    // New memorization tasks (skipped during isolated consolidation mode, khatim profile, sard, test, or rest days)
-    const isUnderTathbeet = !!AppState.isConsolidationMode;
+    // New memorization tasks (skipped during consolidation days, khatim profile, sard, test, or rest days)
+    const isUnderTathbeet = isLiveConsForDate || !!(log && log.isConsolidationSession);
     const isKhatimProfile = (AppState.userProfile && AppState.userProfile.profileType === 'khatim') ||
       (AppState.userProfile && AppState.userProfile.memorization && AppState.userProfile.memorization.type === 'khatim');
     const isNewMemoEnabledInPlan = !plan.newMemo || plan.newMemo.enabled !== false;
@@ -788,6 +788,9 @@
       activeSurah: localStorage.getItem('seraj_active_tathbeet_surah') || (AppState.tathbeetState && AppState.tathbeetState.activeSurah) || null,
       isCleared: localStorage.getItem('seraj_tathbeet_cleared') === 'true' || !!(AppState.tathbeetState && AppState.tathbeetState.isCleared),
       isConsolidationMode: !!AppState.isConsolidationMode,
+      surahMemorizedDate: (AppState.surahConfig && AppState.surahConfig.surahMemorizedDate) || (AppState.tathbeetState && AppState.tathbeetState.surahMemorizedDate) || localStorage.getItem('seraj_surah_memorized_date') || '',
+      consolidationCompletedDate: (AppState.surahConfig && AppState.surahConfig.consolidationCompletedDate) || (AppState.tathbeetState && AppState.tathbeetState.consolidationCompletedDate) || localStorage.getItem('seraj_consolidation_completed_date') || '',
+      consolidationCompletedSurah: (AppState.surahConfig && AppState.surahConfig.consolidationCompletedSurah) || (AppState.tathbeetState && AppState.tathbeetState.consolidationCompletedSurah) || localStorage.getItem('seraj_consolidation_completed_surah') || '',
       startDate: (document.getElementById('quarterFromDate') && document.getElementById('quarterFromDate').value) || (AppState.tathbeetState && AppState.tathbeetState.startDate) || '',
       endDate: (document.getElementById('quarterToDate') && document.getElementById('quarterToDate').value) || (AppState.tathbeetState && AppState.tathbeetState.endDate) || '',
       quartersProgress: {}
@@ -1051,7 +1054,285 @@
   }
   window.getSurahTathbeetProgress = getSurahTathbeetProgress;
 
-  // إتمام تثبيت السورة والانتقال التلقائي إلى السورة الجديدة وفق مسار الخطة
+  function isReadyForConsolidationStatus(status) {
+    return status === 'ready_for_consolidation' || status === 'ready_for_tathbeet' || status === 'completed_tathbeet';
+  }
+
+  function syncPhaseLocalStorage(surahName, memDate, consDate, consSurah) {
+    try {
+      if (memDate) localStorage.setItem('seraj_surah_memorized_date', memDate);
+      else localStorage.removeItem('seraj_surah_memorized_date');
+
+      if (consDate) localStorage.setItem('seraj_consolidation_completed_date', consDate);
+      else localStorage.removeItem('seraj_consolidation_completed_date');
+
+      if (consSurah) localStorage.setItem('seraj_consolidation_completed_surah', consSurah);
+      else localStorage.removeItem('seraj_consolidation_completed_surah');
+
+      if (surahName && memDate) {
+        localStorage.setItem('seraj_active_tathbeet_surah', surahName);
+      }
+    } catch (_) { }
+  }
+
+  // تفعيل وضع تثبيت السورة المعزول (يُستدعى تلقائياً في اليوم التالي أو اختيارياً بالزر)
+  function activateConsolidationModeForSurah(targetSurahName, options = {}) {
+    const { silent = false } = options;
+    const curConfig = AppState.surahConfig || defaultSurahConfig();
+    const curSurahObj = resolveSurahByNameOrId(targetSurahName || curConfig.name || 'الأنفال') || { id: 8, name: 'الأنفال', verses: 75, startPage: 177 };
+    const curSurahName = curSurahObj.name;
+    const curSurahId = curSurahObj.id;
+    const curVerse = parseInt(curConfig.currentVerse, 10) || 0;
+    const totVerses = parseInt(curConfig.totalVerses, 10) || curSurahObj.verses || 0;
+
+    if (totVerses <= 0 || curVerse < totVerses) {
+      if (!silent && typeof showToast === 'function') {
+        showToast('أكمل حفظ جميع آيات السورة أولاً قبل بدء التثبيت');
+      }
+      return false;
+    }
+
+    if (!AppState.surahConfig) AppState.surahConfig = defaultSurahConfig();
+    AppState.surahConfig.status = 'ready_for_consolidation';
+    AppState.surahConfig.consolidationPausedManual = false;
+    AppState.isConsolidationMode = true;
+
+    const memDate = AppState.surahConfig.surahMemorizedDate || getTodayDateString();
+    AppState.surahConfig.surahMemorizedDate = memDate;
+
+    if (!AppState.tathbeetState) AppState.tathbeetState = {};
+    AppState.tathbeetState.activeSurah = curSurahName;
+    AppState.tathbeetState.isCleared = false;
+    AppState.tathbeetState.isConsolidationMode = true;
+    AppState.tathbeetState.surahMemorizedDate = memDate;
+
+    try {
+      localStorage.removeItem('seraj_tathbeet_cleared');
+      localStorage.setItem('seraj_active_tathbeet_surah', curSurahName);
+      localStorage.setItem('seraj_quarter_consolidation_surah_id', String(curSurahId));
+      localStorage.setItem('seraj_tathbeet_mode', 'true');
+      localStorage.setItem('seraj_surah_memorized_date', memDate);
+    } catch (_) { }
+
+    const todayLog = getCurrentDailyLog();
+    if (todayLog) {
+      todayLog.isConsolidationSession = true;
+      todayLog.consolidationSurahName = curSurahName;
+    }
+
+    let profile = null;
+    try { profile = JSON.parse(localStorage.getItem('tibyan_user_profile')); } catch (_) { }
+    if (profile && profile.currentTarget) {
+      profile.currentTarget.surahId = curSurahId;
+      profile.currentTarget.currentVerse = totVerses;
+      profile.currentTarget.status = 'ready_for_tathbeet';
+      profile.currentTarget.surahMemorizedDate = memDate;
+      try {
+        localStorage.setItem('tibyan_user_profile', JSON.stringify(profile));
+        if (window.quranStorage && window.quranStorage.uid) {
+          localStorage.setItem('tibyan_user_profile_' + window.quranStorage.uid, JSON.stringify(profile));
+        }
+      } catch (_) { }
+      if (typeof window.applyProfileToAppState === 'function') {
+        const preservedStatus = AppState.surahConfig.status;
+        const preservedConsDate = AppState.surahConfig.consolidationCompletedDate || null;
+        const preservedConsSurah = AppState.surahConfig.consolidationCompletedSurah || null;
+        window.applyProfileToAppState(profile);
+        if (AppState.surahConfig) {
+          AppState.surahConfig.status = preservedStatus;
+          AppState.surahConfig.surahMemorizedDate = memDate;
+          AppState.surahConfig.consolidationCompletedDate = preservedConsDate;
+          AppState.surahConfig.consolidationCompletedSurah = preservedConsSurah;
+          AppState.surahConfig.consolidationPausedManual = false;
+        }
+      }
+    }
+
+    if (!silent) {
+      persistState();
+      renderAll();
+      if (typeof showToast === 'function') showToast(`بدأنا تثبيت سورة ${curSurahName}`);
+    }
+    return true;
+  }
+
+  // إتمام الانتقال إلى السورة التالية وإعادة إظهار مهام الحفظ العادية (يُستدعى تلقائياً في اليوم التالي)
+  function finalizeSurahAdvanceToNextSurah(completedSurahName, options = {}) {
+    const { silent = true } = options;
+    const rawName = completedSurahName || getActiveTathbeetSurahName() || (AppState.surahConfig && AppState.surahConfig.name) || 'الفاتحة';
+    const sObj = resolveSurahByNameOrId(rawName);
+    const sName = sObj ? sObj.name : rawName;
+    const sVerses = sObj ? sObj.verses : (parseInt(AppState.surahConfig && AppState.surahConfig.totalVerses, 10) || 0);
+
+    if (!Array.isArray(AppState.completedSurahs)) AppState.completedSurahs = [];
+    const alreadyDone = AppState.completedSurahs.some(x => (typeof x === 'string' ? x : x && x.name) === sName);
+    if (!alreadyDone && sName) {
+      AppState.completedSurahs.push({
+        name: sName,
+        totalVerses: sVerses,
+        completedOn: AppState.selectedDate || getTodayDateString()
+      });
+    }
+
+    AppState.isConsolidationMode = false;
+    try {
+      localStorage.removeItem('seraj_tathbeet_mode');
+      localStorage.removeItem('seraj_active_tathbeet_surah');
+      localStorage.removeItem('seraj_surah_memorized_date');
+      localStorage.removeItem('seraj_consolidation_completed_date');
+      localStorage.removeItem('seraj_consolidation_completed_surah');
+      localStorage.setItem('seraj_tathbeet_cleared', 'true');
+    } catch (_) { }
+
+    if (!AppState.tathbeetState) AppState.tathbeetState = {};
+    AppState.tathbeetState.isConsolidationMode = false;
+    AppState.tathbeetState.isCleared = true;
+    AppState.tathbeetState.activeSurah = null;
+    AppState.tathbeetState.surahMemorizedDate = '';
+    AppState.tathbeetState.consolidationCompletedDate = '';
+    AppState.tathbeetState.consolidationCompletedSurah = '';
+
+    const curConfigName = AppState.surahConfig && AppState.surahConfig.name;
+    const shouldAdvanceCard = (!curConfigName || curConfigName === sName);
+    const nextSurahObj = getNextSurahInfo(sName);
+
+    if (shouldAdvanceCard && nextSurahObj) {
+      if (!AppState.surahConfig) AppState.surahConfig = defaultSurahConfig();
+      AppState.surahConfig.previousSurah = sName;
+      AppState.surahConfig.name = nextSurahObj.name;
+      AppState.surahConfig.totalVerses = nextSurahObj.verses;
+      AppState.surahConfig.currentVerse = 0;
+      AppState.surahConfig.status = 'new';
+      AppState.surahConfig.surahMemorizedDate = null;
+      AppState.surahConfig.consolidationCompletedDate = null;
+      AppState.surahConfig.consolidationCompletedSurah = null;
+      AppState.surahConfig.consolidationPausedManual = false;
+    } else if (shouldAdvanceCard && !nextSurahObj) {
+      if (AppState.surahConfig) {
+        AppState.surahConfig.status = 'consolidated';
+        AppState.surahConfig.consolidationCompletedDate = null;
+        AppState.surahConfig.consolidationCompletedSurah = null;
+        AppState.surahConfig.consolidationPausedManual = false;
+      }
+    } else if (AppState.surahConfig) {
+      AppState.surahConfig.consolidationCompletedDate = null;
+      AppState.surahConfig.consolidationCompletedSurah = null;
+    }
+
+    let prof = null;
+    try {
+      const profStr = localStorage.getItem('tibyan_user_profile');
+      if (profStr) prof = JSON.parse(profStr);
+    } catch (_) { }
+
+    if (prof) {
+      if (shouldAdvanceCard && nextSurahObj && prof.currentTarget) {
+        prof.currentTarget.surahId = nextSurahObj.id;
+        prof.currentTarget.currentVerse = 0;
+        prof.currentTarget.status = 'new';
+        prof.currentTarget.surahMemorizedDate = null;
+        prof.currentTarget.consolidationCompletedDate = null;
+        if (nextSurahObj.startPage) prof.currentTarget.page = nextSurahObj.startPage;
+      } else if (prof.currentTarget) {
+        prof.currentTarget.consolidationCompletedDate = null;
+      }
+      try {
+        localStorage.setItem('tibyan_user_profile', JSON.stringify(prof));
+        if (window.quranStorage && window.quranStorage.uid) {
+          localStorage.setItem('tibyan_user_profile_' + window.quranStorage.uid, JSON.stringify(prof));
+        }
+      } catch (_) { }
+      if (typeof window.applyProfileToAppState === 'function') {
+        window.applyProfileToAppState(prof);
+      }
+      if (shouldAdvanceCard && nextSurahObj && AppState.surahConfig) {
+        AppState.surahConfig.previousSurah = sName;
+        AppState.surahConfig.surahMemorizedDate = null;
+        AppState.surahConfig.consolidationCompletedDate = null;
+        AppState.surahConfig.consolidationCompletedSurah = null;
+        AppState.surahConfig.consolidationPausedManual = false;
+      } else if (shouldAdvanceCard && !nextSurahObj && AppState.surahConfig) {
+        AppState.surahConfig.status = 'consolidated';
+      }
+    } else if (typeof refreshDynamicReviewPlanFromAppState === 'function') {
+      refreshDynamicReviewPlanFromAppState();
+    }
+
+    if (!silent) {
+      persistState();
+      renderAll();
+      if (typeof window.renderQuarterConsolidationUI === 'function') window.renderQuarterConsolidationUI();
+      if (typeof populateSettingsForm === 'function') populateSettingsForm();
+      if (typeof initUnifiedPlanSettings === 'function') initUnifiedPlanSettings();
+    }
+    return true;
+  }
+
+  let _runningDailyPhaseSync = false;
+  // فحص الانتقال التلقائي في اليوم التالي لإتمام الحفظ أو إتمام التثبيت
+  function syncDailyPhaseTransitions() {
+    if (_runningDailyPhaseSync) return false;
+    _runningDailyPhaseSync = true;
+    let changed = false;
+    try {
+      const todayDateStr = getTodayDateString();
+      const c = AppState.surahConfig;
+      const ts = AppState.tathbeetState;
+
+      // 1. الانتقال للسورة الجديدة في اليوم التالي لإتمام تثبيت السورة بالكامل
+      let storedConsDate = '';
+      let storedConsSurah = '';
+      let storedMemDate = '';
+      try {
+        storedConsDate = localStorage.getItem('seraj_consolidation_completed_date') || '';
+        storedConsSurah = localStorage.getItem('seraj_consolidation_completed_surah') || '';
+        storedMemDate = localStorage.getItem('seraj_surah_memorized_date') || '';
+      } catch (_) { }
+
+      const consDoneDate = String((c && c.consolidationCompletedDate) || (ts && ts.consolidationCompletedDate) || storedConsDate || '').trim();
+      const consDoneSurah = String((c && c.consolidationCompletedSurah) || (ts && ts.consolidationCompletedSurah) || storedConsSurah || getActiveTathbeetSurahName() || (c && c.name) || '').trim();
+
+      if (consDoneDate && todayDateStr > consDoneDate) {
+        finalizeSurahAdvanceToNextSurah(consDoneSurah, { silent: true });
+        changed = true;
+      }
+
+      // 2. الانتقال إلى وضع تثبيت السورة في اليوم التالي لإتمام حفظ السورة 100%
+      const refreshedC = AppState.surahConfig;
+      const refreshedTs = AppState.tathbeetState;
+      const tot = Math.max(0, parseInt(refreshedC && refreshedC.totalVerses, 10) || 0);
+      const cur = tot > 0 ? Math.min(tot, Math.max(0, parseInt(refreshedC && refreshedC.currentVerse, 10) || 0)) : 0;
+      const memDate = String((refreshedC && refreshedC.surahMemorizedDate) || (refreshedTs && refreshedTs.surahMemorizedDate) || storedMemDate || '').trim();
+
+      if (
+        !AppState.isConsolidationMode &&
+        refreshedC &&
+        !refreshedC.consolidationPausedManual &&
+        !refreshedC.consolidationCompletedDate &&
+        tot > 0 &&
+        cur === tot &&
+        isReadyForConsolidationStatus(refreshedC.status) &&
+        memDate &&
+        todayDateStr > memDate
+      ) {
+        if (activateConsolidationModeForSurah(refreshedC.name, { silent: true })) {
+          changed = true;
+        }
+      }
+
+      if (changed) {
+        persistState();
+        if (typeof window.renderQuarterConsolidationUI === 'function') window.renderQuarterConsolidationUI();
+        if (typeof populateSettingsForm === 'function') populateSettingsForm();
+        if (typeof initUnifiedPlanSettings === 'function') initUnifiedPlanSettings();
+      }
+    } finally {
+      _runningDailyPhaseSync = false;
+    }
+    return changed;
+  }
+
+  // إتمام تثبيت السورة وتسجيل تاريخ الإتمام للانتقال للسورة الجديدة في اليوم التالي
   function completeSurahConsolidationAndAdvance(surahIdOrName) {
     if (_advancingSurahCons) return false;
     _advancingSurahCons = true;
@@ -1061,6 +1342,7 @@
       const sName = sObj ? sObj.name : ((AppState.surahConfig && AppState.surahConfig.name) || 'السورة');
       const sVerses = sObj ? sObj.verses : (parseInt(AppState.surahConfig && AppState.surahConfig.totalVerses, 10) || 0);
       const quarters = getSurahTathbeetQuarters(sObj ? sObj.id : sName);
+      const todayDateStr = getTodayDateString();
 
       // 1. تسجيل السورة ضمن السور المكتملة وتضمينها في المراجعة
       if (!Array.isArray(AppState.completedSurahs)) AppState.completedSurahs = [];
@@ -1069,11 +1351,11 @@
         AppState.completedSurahs.push({
           name: sName,
           totalVerses: sVerses,
-          completedOn: AppState.selectedDate || getTodayDateString()
+          completedOn: AppState.selectedDate || todayDateStr
         });
       }
 
-      // 2. تثبيت إنجاز اليوم قبل إنهاء وضع التثبيت حتى يبقى الشريط وحلقات الالتزام 100%
+      // 2. تثبيت إنجاز اليوم لإبقاء بطاقة التثبيت والمهام ظاهرة ومكتملة 100% طوال اليوم الحالي
       const todayLog = getCurrentDailyLog();
       if (todayLog) {
         todayLog.isConsolidationSession = true;
@@ -1086,59 +1368,48 @@
         todayLog._notifiedCompletion = true;
       }
 
-      // 3. إغلاق وضع التثبيت المعزول وتصفير حالته النشطة
-      AppState.isConsolidationMode = false;
-      try {
-        localStorage.removeItem('seraj_tathbeet_mode');
-        localStorage.removeItem('seraj_active_tathbeet_surah');
-        localStorage.setItem('seraj_tathbeet_cleared', 'true');
-      } catch (_) { }
-
-      if (!AppState.tathbeetState) AppState.tathbeetState = {};
-      AppState.tathbeetState.isConsolidationMode = false;
-      AppState.tathbeetState.isCleared = true;
-      AppState.tathbeetState.activeSurah = null;
-
-      // 4. ترقية البطاقة الرئيسية للسورة التالية تلقائياً
       const curConfigName = AppState.surahConfig && AppState.surahConfig.name;
-      const shouldAdvanceCard = (!curConfigName || curConfigName === sName);
+      const isActiveTrackConsolidation = !!(AppState.isConsolidationMode || !curConfigName || curConfigName === sName);
       const nextSurahObj = getNextSurahInfo(sName);
 
-      if (shouldAdvanceCard && nextSurahObj) {
+      if (isActiveTrackConsolidation) {
         if (!AppState.surahConfig) AppState.surahConfig = defaultSurahConfig();
-        AppState.surahConfig.previousSurah = sName;
-        AppState.surahConfig.name = nextSurahObj.name;
-        AppState.surahConfig.totalVerses = nextSurahObj.verses;
-        AppState.surahConfig.currentVerse = 0;
-        AppState.surahConfig.status = 'new';
-      } else if (shouldAdvanceCard && !nextSurahObj) {
-        if (AppState.surahConfig) AppState.surahConfig.status = 'completed_tathbeet';
-      }
+        AppState.isConsolidationMode = true;
+        AppState.surahConfig.consolidationCompletedDate = todayDateStr;
+        AppState.surahConfig.consolidationCompletedSurah = sName;
+        AppState.surahConfig.consolidationPausedManual = false;
 
-      // 5. تحديث البروفايل وإعادة توزيع جدول المراجعة الدورية
-      let prof = null;
-      try {
-        const profStr = localStorage.getItem('tibyan_user_profile');
-        if (profStr) prof = JSON.parse(profStr);
-      } catch (_) { }
+        if (!AppState.tathbeetState) AppState.tathbeetState = {};
+        AppState.tathbeetState.activeSurah = sName;
+        AppState.tathbeetState.isCleared = false;
+        AppState.tathbeetState.isConsolidationMode = true;
+        AppState.tathbeetState.consolidationCompletedDate = todayDateStr;
+        AppState.tathbeetState.consolidationCompletedSurah = sName;
 
-      if (prof) {
-        if (shouldAdvanceCard && nextSurahObj && prof.currentTarget) {
-          prof.currentTarget.surahId = nextSurahObj.id;
-          prof.currentTarget.currentVerse = 0;
-          prof.currentTarget.status = 'new';
-          if (nextSurahObj.startPage) prof.currentTarget.page = nextSurahObj.startPage;
-        }
         try {
-          localStorage.setItem('tibyan_user_profile', JSON.stringify(prof));
-          if (window.quranStorage && window.quranStorage.uid) {
-            localStorage.setItem('tibyan_user_profile_' + window.quranStorage.uid, JSON.stringify(prof));
+          localStorage.removeItem('seraj_tathbeet_cleared');
+          localStorage.setItem('seraj_tathbeet_mode', 'true');
+          localStorage.setItem('seraj_active_tathbeet_surah', sName);
+          localStorage.setItem('seraj_consolidation_completed_date', todayDateStr);
+          localStorage.setItem('seraj_consolidation_completed_surah', sName);
+        } catch (_) { }
+
+        try {
+          const profStr = localStorage.getItem('tibyan_user_profile');
+          if (profStr) {
+            const prof = JSON.parse(profStr);
+            if (prof && prof.currentTarget) {
+              prof.currentTarget.consolidationCompletedDate = todayDateStr;
+              localStorage.setItem('tibyan_user_profile', JSON.stringify(prof));
+              if (window.quranStorage && window.quranStorage.uid) {
+                localStorage.setItem('tibyan_user_profile_' + window.quranStorage.uid, JSON.stringify(prof));
+              }
+            }
           }
         } catch (_) { }
-        if (typeof window.applyProfileToAppState === 'function') {
-          window.applyProfileToAppState(prof);
-        }
-      } else if (typeof refreshDynamicReviewPlanFromAppState === 'function') {
+      }
+
+      if (typeof refreshDynamicReviewPlanFromAppState === 'function') {
         refreshDynamicReviewPlanFromAppState();
       }
 
@@ -1150,7 +1421,11 @@
       if (typeof populateSettingsForm === 'function') populateSettingsForm();
       if (typeof initUnifiedPlanSettings === 'function') initUnifiedPlanSettings();
 
-      showToast(`عاش، تمّيت تثبيت سورة ${sName} بنجاح، وانتقلنا الحين للسورة الجديدة.`);
+      showToast(
+        nextSurahObj
+          ? `عاش، تمّيت تثبيت سورة ${sName} كامل — وبنبدأ السورة الجديدة بكرة بإذن الله`
+          : `عاش، تمّيت تثبيت سورة ${sName} كامل بفضل الله`
+      );
       return true;
     } finally {
       _advancingSurahCons = false;
@@ -1170,11 +1445,13 @@
     const statusTextEl = document.getElementById('currentSurahStatusText');
     const quickButtonsRow = document.getElementById('surahVerseStepButtons');
     const exitConsWrap = document.getElementById('surahExitConsWrap');
+    const phaseNoticeEl = document.getElementById('surahPhaseNotice');
     const completionRow = document.getElementById('surahCompletionActionsRow');
     const btnGoToCons = document.getElementById('btnGoToConsolidation');
 
     if (!nameEl) return;
 
+    const todayDateStr = getTodayDateString();
     const isConsMode = !!AppState.isConsolidationMode;
     document.body.classList.toggle('is-consolidation-mode', isConsMode);
     document.body.classList.toggle('tathbeet-active-mode', isConsMode);
@@ -1188,6 +1465,19 @@
       if (btnGoToCons) {
         btnGoToCons.hidden = !visible;
         btnGoToCons.style.display = visible ? 'inline-flex' : 'none';
+      }
+    };
+
+    const setPhaseNotice = (message) => {
+      if (!phaseNoticeEl) return;
+      if (message) {
+        phaseNoticeEl.textContent = message;
+        phaseNoticeEl.hidden = false;
+        phaseNoticeEl.style.display = 'block';
+      } else {
+        phaseNoticeEl.textContent = '';
+        phaseNoticeEl.hidden = true;
+        phaseNoticeEl.style.display = 'none';
       }
     };
 
@@ -1207,7 +1497,27 @@
         quickButtonsRow.hidden = true;
         quickButtonsRow.style.display = 'none';
       }
-      if (exitConsWrap) exitConsWrap.hidden = false;
+
+      const consDoneDate = String(
+        config.consolidationCompletedDate ||
+        (AppState.tathbeetState && AppState.tathbeetState.consolidationCompletedDate) ||
+        ''
+      ).trim();
+      const isConsCompletedToday = !!(tProg.isFinished && consDoneDate && todayDateStr === consDoneDate);
+
+      if (isConsCompletedToday) {
+        const nextSurah = getNextSurahInfo(tProg.surahName);
+        setPhaseNotice(
+          nextSurah
+            ? `عاش، تمّيت تثبيت سورة ${tProg.surahName} كامل — وبنبدأ السورة الجديدة بكرة بإذن الله`
+            : `عاش، تمّيت تثبيت سورة ${tProg.surahName} كامل بفضل الله`
+        );
+        if (exitConsWrap) exitConsWrap.hidden = true;
+      } else {
+        setPhaseNotice('');
+        if (exitConsWrap) exitConsWrap.hidden = false;
+      }
+
       setConsolidationBtnVisible(false);
       return;
     }
@@ -1240,6 +1550,18 @@
       quickButtonsRow.style.display = isSurahCompleted100 ? 'none' : 'flex';
     }
     if (exitConsWrap) exitConsWrap.hidden = true;
+
+    const memDate = String(
+      config.surahMemorizedDate ||
+      (AppState.tathbeetState && AppState.tathbeetState.surahMemorizedDate) ||
+      ''
+    ).trim();
+    if (canShowConsolidationBtn && memDate && todayDateStr === memDate) {
+      setPhaseNotice(`كفو، ختمتِ حفظ سورة ${sName} اليوم — وبنبدأ تثبيتها غيباً بكرة بإذن الله`);
+    } else {
+      setPhaseNotice('');
+    }
+
     setConsolidationBtnVisible(canShowConsolidationBtn);
   }
 
@@ -2200,6 +2522,19 @@
             return;
           }
 
+          if (AppState.surahConfig && AppState.surahConfig.consolidationCompletedDate) {
+            AppState.surahConfig.consolidationCompletedDate = null;
+            AppState.surahConfig.consolidationCompletedSurah = null;
+          }
+          if (AppState.tathbeetState && AppState.tathbeetState.consolidationCompletedDate) {
+            AppState.tathbeetState.consolidationCompletedDate = '';
+            AppState.tathbeetState.consolidationCompletedSurah = '';
+          }
+          try {
+            localStorage.removeItem('seraj_consolidation_completed_date');
+            localStorage.removeItem('seraj_consolidation_completed_surah');
+          } catch (_) { }
+
           persistState();
           renderSurahCard();
           renderHomeConsolidationTasks(activeLog);
@@ -3010,6 +3345,9 @@
   window.hideSettingsSubpages = hideSettingsSubpages;
 
   function renderAll() {
+    if (typeof syncDailyPhaseTransitions === 'function') {
+      syncDailyPhaseTransitions();
+    }
     renderSurahCard();
     renderDailyChecklist();
     renderDynamicVisibility();
@@ -3152,61 +3490,10 @@
       });
     }
 
-    // تفعيل وضع تثبيت السورة المعزول مباشرة في الصفحة الرئيسية
+    // تفعيل وضع تثبيت السورة المعزول مباشرة في الصفحة الرئيسية (خيار مبكر اختياري للمستخدم)
     function transitionToTathbeetStage() {
-      const curSurahObj = resolveSurahByNameOrId((AppState.surahConfig && AppState.surahConfig.name) || 'الأنفال') || { id: 8, name: 'الأنفال', verses: 75, startPage: 177 };
-      const curSurahName = curSurahObj.name;
-      const curSurahId = curSurahObj.id;
-      const curVerse = parseInt(AppState.surahConfig && AppState.surahConfig.currentVerse, 10) || 0;
-      const totVerses = parseInt(AppState.surahConfig && AppState.surahConfig.totalVerses, 10) || curSurahObj.verses || 1;
-
-      if (totVerses <= 0 || curVerse < totVerses) {
-        if (typeof showToast === 'function') showToast('أكمل حفظ جميع آيات السورة أولاً قبل بدء التثبيت');
-        return;
-      }
-
-      if (!AppState.surahConfig) AppState.surahConfig = defaultSurahConfig();
-      AppState.surahConfig.status = 'ready_for_tathbeet';
-      AppState.isConsolidationMode = true;
-      if (!AppState.tathbeetState) AppState.tathbeetState = {};
-      AppState.tathbeetState.activeSurah = curSurahName;
-      AppState.tathbeetState.isCleared = false;
-      AppState.tathbeetState.isConsolidationMode = true;
-
-      try {
-        localStorage.removeItem('seraj_tathbeet_cleared');
-        localStorage.setItem('seraj_active_tathbeet_surah', curSurahName);
-        localStorage.setItem('seraj_quarter_consolidation_surah_id', String(curSurahId));
-        localStorage.setItem('seraj_tathbeet_mode', 'true');
-      } catch (_) { }
-
-      const todayLog = getCurrentDailyLog();
-      if (todayLog) {
-        todayLog.isConsolidationSession = true;
-        todayLog.consolidationSurahName = curSurahName;
-      }
-
-      if (curVerse >= totVerses) {
-        let profile = null;
-        try { profile = JSON.parse(localStorage.getItem('tibyan_user_profile')); } catch (_) { }
-        if (profile && profile.currentTarget) {
-          profile.currentTarget.surahId = curSurahId;
-          profile.currentTarget.status = 'ready_for_tathbeet';
-          try {
-            localStorage.setItem('tibyan_user_profile', JSON.stringify(profile));
-            if (window.quranStorage && window.quranStorage.uid) {
-              localStorage.setItem('tibyan_user_profile_' + window.quranStorage.uid, JSON.stringify(profile));
-            }
-          } catch (_) { }
-          if (typeof window.applyProfileToAppState === 'function') {
-            window.applyProfileToAppState(profile);
-          }
-        }
-      }
-
-      persistState();
-      renderAll();
-      showToast(`بدأنا تثبيت سورة ${curSurahName}`);
+      const targetName = (AppState.surahConfig && AppState.surahConfig.name) || 'الأنفال';
+      activateConsolidationModeForSurah(targetName, { silent: false });
     }
 
     const btnGoToCons = document.getElementById('btnGoToConsolidation');
@@ -3226,6 +3513,7 @@
       btnExitCons.addEventListener('click', () => {
         triggerHaptic(15);
         AppState.isConsolidationMode = false;
+        if (AppState.surahConfig) AppState.surahConfig.consolidationPausedManual = true;
         if (AppState.tathbeetState) AppState.tathbeetState.isConsolidationMode = false;
         try { localStorage.removeItem('seraj_tathbeet_mode'); } catch (_) { }
         persistState();
@@ -3241,44 +3529,7 @@
         showToast('ما شاء الله! وصلت لآخر سورة في المصحف');
         return;
       }
-
-      const oldTotalVerses = parseInt(AppState.surahConfig.totalVerses, 10) || 0;
-      if (oldName) {
-        if (!Array.isArray(AppState.completedSurahs)) AppState.completedSurahs = [];
-        const alreadyDone = AppState.completedSurahs.some(x => (typeof x === 'string' ? x : x && x.name) === oldName);
-        if (!alreadyDone) {
-          AppState.completedSurahs.push({ name: oldName, totalVerses: oldTotalVerses, completedOn: AppState.selectedDate });
-        }
-      }
-      AppState.surahConfig.previousSurah = oldName;
-      AppState.surahConfig.name = nextSurahObj.name;
-      AppState.surahConfig.totalVerses = nextSurahObj.verses;
-      AppState.surahConfig.currentVerse = 0;
-      AppState.surahConfig.status = 'new';
-      AppState.isConsolidationMode = false;
-      localStorage.removeItem('seraj_tathbeet_mode');
-
-      try {
-        const profStr = localStorage.getItem('tibyan_user_profile');
-        if (profStr) {
-          const prof = JSON.parse(profStr);
-          prof.currentTarget.surahId = nextSurahObj.id;
-          prof.currentTarget.currentVerse = 0;
-          prof.currentTarget.status = 'new';
-          localStorage.setItem('tibyan_user_profile', JSON.stringify(prof));
-          if (window.quranStorage && window.quranStorage.uid) {
-            localStorage.setItem('tibyan_user_profile_' + window.quranStorage.uid, JSON.stringify(prof));
-          }
-          if (typeof window.applyProfileToAppState === 'function') {
-            window.applyProfileToAppState(prof);
-          }
-        }
-      } catch (_) { }
-
-      persistState();
-      renderAll();
-      populateSettingsForm();
-      if (typeof initUnifiedPlanSettings === 'function') initUnifiedPlanSettings();
+      finalizeSurahAdvanceToNextSurah(oldName, { silent: false });
       showToast(`عاش، ختمت سورة ${oldName} وبدأنا بسورة ${nextSurahObj.name}`);
     }
     window.transitionToNextSurah = transitionToNextSurah;
@@ -3708,7 +3959,21 @@
         const cycleVal = parseInt(document.getElementById('settingsActiveCycleDay').value) || 1;
 
         const prevName = AppState.surahConfig.name, prevVerse = parseInt(AppState.surahConfig.currentVerse) || 0;
-        AppState.surahConfig.name = nameVal || 'البقرة';
+        const nextName = nameVal || 'البقرة';
+        if (prevName !== nextName) {
+          AppState.surahConfig.surahMemorizedDate = null;
+          AppState.surahConfig.consolidationCompletedDate = null;
+          AppState.surahConfig.consolidationCompletedSurah = null;
+          AppState.surahConfig.consolidationPausedManual = false;
+          AppState.isConsolidationMode = false;
+          try {
+            localStorage.removeItem('seraj_tathbeet_mode');
+            localStorage.removeItem('seraj_surah_memorized_date');
+            localStorage.removeItem('seraj_consolidation_completed_date');
+            localStorage.removeItem('seraj_consolidation_completed_surah');
+          } catch (_) { }
+        }
+        AppState.surahConfig.name = nextName;
         AppState.surahConfig.totalVerses = totalVal;
         AppState.surahConfig.currentVerse = Math.min(totalVal, currentVal);
         const delta = AppState.surahConfig.currentVerse - prevVerse;
@@ -4469,13 +4734,13 @@
       AppState.surahConfig = Object.assign(defaultSurahConfig(), p.surahConfig);
       const tot = parseInt(AppState.surahConfig.totalVerses, 10) || 1;
       const cur = parseInt(AppState.surahConfig.currentVerse, 10) || 0;
-      if ((tot > 0 && cur >= tot) || p.surahConfig.status === 'ready_for_tathbeet') {
+      if ((tot > 0 && cur >= tot) || isReadyForConsolidationStatus(p.surahConfig.status)) {
         let recoveredNormal = false;
         try {
           const profStr = localStorage.getItem('tibyan_user_profile');
           if (profStr) {
             const prof = JSON.parse(profStr);
-            if (prof && prof.currentTarget && prof.currentTarget.status && prof.currentTarget.status !== 'ready_for_tathbeet') {
+            if (prof && prof.currentTarget && prof.currentTarget.status && !isReadyForConsolidationStatus(prof.currentTarget.status)) {
               const sList = (typeof QURAN_SURAHS !== 'undefined') ? QURAN_SURAHS : (window.QURAN_SURAHS || []);
               const sObj = sList.find(s => s.id === prof.currentTarget.surahId);
               if (sObj && sObj.name !== AppState.surahConfig.name) {
@@ -4491,13 +4756,29 @@
             }
           }
         } catch (_) { }
-        if (!recoveredNormal && p.surahConfig.status !== 'memorizing') {
-          AppState.surahConfig.status = 'ready_for_tathbeet';
+        if (!recoveredNormal && p.surahConfig.status !== 'memorizing' && tot > 0 && cur >= tot) {
+          if (!isReadyForConsolidationStatus(p.surahConfig.status)) {
+            AppState.surahConfig.status = 'ready_for_consolidation';
+          }
           if (!localStorage.getItem('seraj_active_tathbeet_surah') && localStorage.getItem('seraj_tathbeet_cleared') !== 'true') {
             localStorage.setItem('seraj_active_tathbeet_surah', AppState.surahConfig.name);
           }
         }
       }
+      try {
+        if (!AppState.surahConfig.surahMemorizedDate) {
+          const lsMem = localStorage.getItem('seraj_surah_memorized_date');
+          if (lsMem) AppState.surahConfig.surahMemorizedDate = lsMem;
+        }
+        if (!AppState.surahConfig.consolidationCompletedDate) {
+          const lsConsDate = localStorage.getItem('seraj_consolidation_completed_date');
+          if (lsConsDate) AppState.surahConfig.consolidationCompletedDate = lsConsDate;
+        }
+        if (!AppState.surahConfig.consolidationCompletedSurah) {
+          const lsConsSurah = localStorage.getItem('seraj_consolidation_completed_surah');
+          if (lsConsSurah) AppState.surahConfig.consolidationCompletedSurah = lsConsSurah;
+        }
+      } catch (_) { }
     }
 
     if (Array.isArray(p.tenDaySchedule) && p.tenDaySchedule.length > 0) {
@@ -4549,7 +4830,25 @@
     if (p.tathbeetState) {
       AppState.tathbeetState = p.tathbeetState;
       try {
-        if (p.tathbeetState.isCleared) {
+        if (AppState.surahConfig) {
+          if (p.tathbeetState.surahMemorizedDate && !AppState.surahConfig.surahMemorizedDate) {
+            AppState.surahConfig.surahMemorizedDate = p.tathbeetState.surahMemorizedDate;
+          }
+          if (p.tathbeetState.consolidationCompletedDate && !AppState.surahConfig.consolidationCompletedDate) {
+            AppState.surahConfig.consolidationCompletedDate = p.tathbeetState.consolidationCompletedDate;
+          }
+          if (p.tathbeetState.consolidationCompletedSurah && !AppState.surahConfig.consolidationCompletedSurah) {
+            AppState.surahConfig.consolidationCompletedSurah = p.tathbeetState.consolidationCompletedSurah;
+          }
+        }
+        syncPhaseLocalStorage(
+          AppState.surahConfig && AppState.surahConfig.name,
+          (AppState.surahConfig && AppState.surahConfig.surahMemorizedDate) || p.tathbeetState.surahMemorizedDate || '',
+          (AppState.surahConfig && AppState.surahConfig.consolidationCompletedDate) || p.tathbeetState.consolidationCompletedDate || '',
+          (AppState.surahConfig && AppState.surahConfig.consolidationCompletedSurah) || p.tathbeetState.consolidationCompletedSurah || ''
+        );
+
+        if (p.tathbeetState.isCleared && !(AppState.surahConfig && AppState.surahConfig.consolidationCompletedDate)) {
           localStorage.setItem('seraj_tathbeet_cleared', 'true');
           localStorage.removeItem('seraj_active_tathbeet_surah');
         } else if (p.tathbeetState.activeSurah) {
@@ -4621,6 +4920,10 @@
         }
       }
     } catch (_) { }
+
+    if (typeof syncDailyPhaseTransitions === 'function') {
+      syncDailyPhaseTransitions();
+    }
   }
 
   function ensureLog(l) {
@@ -4660,21 +4963,36 @@
   function syncCompletion() {
     const c = AppState.surahConfig, tot = parseInt(c.totalVerses) || 0, cur = parseInt(c.currentVerse) || 0;
     const i = AppState.completedSurahs.findIndex(x => (typeof x === 'string' ? x : x && x.name) === c.name);
+    const todayDateStr = getTodayDateString();
     let completionChanged = false;
 
     if (tot > 0 && cur >= tot) {
-      if (c.status !== 'ready_for_tathbeet' && c.status !== 'completed_tathbeet') {
-        c.status = 'completed_tathbeet';
-        completionChanged = true;
+      if (!AppState.isConsolidationMode && !c.consolidationCompletedDate) {
+        if (!c.surahMemorizedDate) {
+          c.surahMemorizedDate = todayDateStr;
+          c.consolidationPausedManual = false;
+          completionChanged = true;
+        }
+        if (c.status !== 'ready_for_consolidation') {
+          c.status = 'ready_for_consolidation';
+          completionChanged = true;
+        }
       }
       if (i < 0) {
-        AppState.completedSurahs.push({ name: c.name, totalVerses: tot, completedOn: AppState.selectedDate });
+        AppState.completedSurahs.push({ name: c.name, totalVerses: tot, completedOn: AppState.selectedDate || todayDateStr });
         reportSurah = c.name;
         completionChanged = true;
-        showToast(`عاش، ختمت سورة ${c.name} وحدّثنا جدول المراجعة تلقائياً`);
+        showToast(`كفو، ختمتِ حفظ سورة ${c.name} اليوم — وبنبدأ تثبيتها غيباً بكرة بإذن الله`);
       }
     } else {
-      if (c.status === 'completed_tathbeet' || c.status === 'ready_for_tathbeet') {
+      if (c.surahMemorizedDate || c.consolidationCompletedDate || c.consolidationPausedManual) {
+        c.surahMemorizedDate = null;
+        c.consolidationCompletedDate = null;
+        c.consolidationCompletedSurah = null;
+        c.consolidationPausedManual = false;
+        completionChanged = true;
+      }
+      if (isReadyForConsolidationStatus(c.status) || c.status === 'consolidated') {
         c.status = cur > 0 ? 'in_progress' : 'new';
         completionChanged = true;
       }
@@ -4684,13 +5002,19 @@
       }
     }
 
+    syncPhaseLocalStorage(c.name, c.surahMemorizedDate || '', c.consolidationCompletedDate || '', c.consolidationCompletedSurah || '');
+
     try {
       const profStr = localStorage.getItem('tibyan_user_profile');
       if (profStr) {
         const prof = JSON.parse(profStr);
         if (prof && prof.currentTarget) {
           prof.currentTarget.currentVerse = cur;
-          if (c.status) prof.currentTarget.status = c.status;
+          if (c.status) {
+            prof.currentTarget.status = (c.status === 'ready_for_consolidation') ? 'ready_for_tathbeet' : c.status;
+          }
+          prof.currentTarget.surahMemorizedDate = c.surahMemorizedDate || null;
+          prof.currentTarget.consolidationCompletedDate = c.consolidationCompletedDate || null;
           localStorage.setItem('tibyan_user_profile', JSON.stringify(prof));
           if (window.quranStorage && window.quranStorage.uid) {
             localStorage.setItem('tibyan_user_profile_' + window.quranStorage.uid, JSON.stringify(prof));
@@ -7736,14 +8060,35 @@
     }
   });
 
-  // مزامنة تلقائية فورية عند فتح شاشة التابلت أو العودة للتطبيق
+  // مزامنة تلقائية فورية وفحص تغير اليوم عند فتح شاشة التابلت أو العودة للتطبيق
+  let _lastSeenCalendarDate = getTodayDateString();
+  function handleAppDateRollover() {
+    const todayNow = getTodayDateString();
+    let rolled = false;
+    if (todayNow !== _lastSeenCalendarDate) {
+      if (AppState.selectedDate === _lastSeenCalendarDate) {
+        AppState.selectedDate = todayNow;
+        rolled = true;
+      }
+      _lastSeenCalendarDate = todayNow;
+    }
+    const transitioned = (typeof syncDailyPhaseTransitions === 'function') ? syncDailyPhaseTransitions() : false;
+    if (rolled || transitioned) {
+      renderAll();
+    }
+  }
+
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && window.quranStorage && typeof window.quranStorage.syncWithCloud === 'function') {
-      window.quranStorage.syncWithCloud();
+    if (!document.hidden) {
+      handleAppDateRollover();
+      if (window.quranStorage && typeof window.quranStorage.syncWithCloud === 'function') {
+        window.quranStorage.syncWithCloud();
+      }
     }
   });
 
   window.addEventListener('focus', () => {
+    handleAppDateRollover();
     if (window.quranStorage && typeof window.quranStorage.syncWithCloud === 'function') {
       window.quranStorage.syncWithCloud();
     }
@@ -8040,7 +8385,7 @@
         : (prof && prof.currentTarget ? prof.currentTarget.currentVerse : 0));
     const currentVerse = Math.max(0, parseInt(rawVerse, 10) || 0);
 
-    const isCompletedStatus = (status === 'completed_tathbeet' || status === 'ready_for_tathbeet' || status === 'completed');
+    const isCompletedStatus = (isReadyForConsolidationStatus(status) || status === 'completed' || status === 'consolidated');
     const reachedEnd = (totalVerses > 0 && currentVerse >= totalVerses && status !== 'new');
     const isCompleted = isCompletedStatus || reachedEnd;
 
@@ -9018,7 +9363,7 @@
       if (statusSelect) {
         let st = (profile.currentTarget && profile.currentTarget.status) || 'new';
         if (st === 'memorizing') st = 'in_progress';
-        if (st === 'ready_for_tathbeet') st = 'completed_tathbeet';
+        if (isReadyForConsolidationStatus(st)) st = 'completed_tathbeet';
         statusSelect.value = st;
       }
       if (verseInput) {
@@ -9121,7 +9466,7 @@
         let curVerse = 0;
         if (sStatus === 'in_progress' || sStatus === 'memorizing') {
           curVerse = Math.min(sObj.verses, parseInt(verseInput ? verseInput.value : 0, 10) || 0);
-        } else if (sStatus === 'completed_tathbeet' || sStatus === 'ready_for_tathbeet') {
+        } else if (isReadyForConsolidationStatus(sStatus)) {
           curVerse = sObj.verses;
         } else {
           curVerse = 0;
@@ -9198,14 +9543,35 @@
             localStorage.setItem('tibyan_user_profile_' + window.quranStorage.uid, JSON.stringify(userProfile));
           }
           localStorage.setItem('tibyan_mushaf_page', String(calculatedPage));
-          if (sStatus === 'completed_tathbeet' || sStatus === 'ready_for_tathbeet') {
+          if (isReadyForConsolidationStatus(sStatus)) {
+            const todayDateStr = getTodayDateString();
             localStorage.removeItem('seraj_tathbeet_cleared');
             localStorage.setItem('seraj_active_tathbeet_surah', sObj.name);
-            if (window.AppState) window.AppState.isConsolidationMode = false;
+            localStorage.setItem('seraj_surah_memorized_date', todayDateStr);
+            localStorage.removeItem('seraj_consolidation_completed_date');
+            localStorage.removeItem('seraj_consolidation_completed_surah');
+            if (window.AppState) {
+              window.AppState.isConsolidationMode = false;
+              if (window.AppState.surahConfig) {
+                window.AppState.surahConfig.surahMemorizedDate = todayDateStr;
+                window.AppState.surahConfig.consolidationCompletedDate = null;
+                window.AppState.surahConfig.consolidationCompletedSurah = null;
+              }
+            }
             localStorage.removeItem('seraj_tathbeet_mode');
           } else {
             localStorage.removeItem('seraj_active_tathbeet_surah');
-            if (window.AppState) window.AppState.isConsolidationMode = false;
+            localStorage.removeItem('seraj_surah_memorized_date');
+            localStorage.removeItem('seraj_consolidation_completed_date');
+            localStorage.removeItem('seraj_consolidation_completed_surah');
+            if (window.AppState) {
+              window.AppState.isConsolidationMode = false;
+              if (window.AppState.surahConfig) {
+                window.AppState.surahConfig.surahMemorizedDate = null;
+                window.AppState.surahConfig.consolidationCompletedDate = null;
+                window.AppState.surahConfig.consolidationCompletedSurah = null;
+              }
+            }
             localStorage.removeItem('seraj_tathbeet_mode');
           }
         } catch (e) {
@@ -9271,6 +9637,12 @@
         try {
           if (typeof window.applyProfileToAppState === 'function') {
             window.applyProfileToAppState(userProfile);
+          }
+          if (window.AppState && window.AppState.surahConfig && isReadyForConsolidationStatus(sStatus)) {
+            window.AppState.surahConfig.status = 'ready_for_consolidation';
+            window.AppState.surahConfig.surahMemorizedDate = getTodayDateString();
+            window.AppState.surahConfig.consolidationCompletedDate = null;
+            window.AppState.surahConfig.consolidationCompletedSurah = null;
           }
         } catch (err) {
           console.error('Error applying unified profile:', err);
