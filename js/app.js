@@ -1171,6 +1171,7 @@
     const quickButtonsRow = document.getElementById('surahVerseStepButtons');
     const exitConsWrap = document.getElementById('surahExitConsWrap');
     const completionRow = document.getElementById('surahCompletionActionsRow');
+    const btnGoToCons = document.getElementById('btnGoToConsolidation');
 
     if (!nameEl) return;
 
@@ -1178,6 +1179,17 @@
     document.body.classList.toggle('is-consolidation-mode', isConsMode);
     document.body.classList.toggle('tathbeet-active-mode', isConsMode);
     if (cardEl) cardEl.classList.toggle('is-consolidating', isConsMode);
+
+    const setConsolidationBtnVisible = (visible) => {
+      if (completionRow) {
+        completionRow.hidden = !visible;
+        completionRow.style.display = visible ? 'flex' : 'none';
+      }
+      if (btnGoToCons) {
+        btnGoToCons.hidden = !visible;
+        btnGoToCons.style.display = visible ? 'inline-flex' : 'none';
+      }
+    };
 
     if (isConsMode) {
       const tSurahName = getActiveTathbeetSurahName() || config.name || 'البقرة';
@@ -1191,16 +1203,29 @@
       if (statusTextEl) {
         statusTextEl.innerHTML = `سورة ${esc(tProg.surahName)} — تم تثبيت <strong>${tProg.completedQuarters}</strong> من <strong>${tProg.totalQuarters}</strong> أرباع`;
       }
-      if (quickButtonsRow) quickButtonsRow.hidden = true;
+      if (quickButtonsRow) {
+        quickButtonsRow.hidden = true;
+        quickButtonsRow.style.display = 'none';
+      }
       if (exitConsWrap) exitConsWrap.hidden = false;
-      if (completionRow) completionRow.style.display = 'none';
+      setConsolidationBtnVisible(false);
       return;
     }
 
-    const total = parseInt(config.totalVerses, 10) || 1;
-    const current = Math.min(total, parseInt(config.currentVerse, 10) || 0);
-    const percent = Math.min(100, Math.round((current / total) * 1000) / 10);
+    const total = Math.max(0, parseInt(config.totalVerses, 10) || 0);
+    const current = total > 0 ? Math.min(total, Math.max(0, parseInt(config.currentVerse, 10) || 0)) : 0;
+    const percent = total > 0 ? Math.min(100, Math.round((current / total) * 1000) / 10) : 0;
     const sName = config.name || 'البقرة';
+    const surahStatus = String(config.status || '').trim();
+    const isSurahCompleted100 = (total > 0 && current === total && percent >= 100);
+    const isFinalSurahAlreadyConsolidated = isSurahCompleted100
+      && !getNextSurahInfo(sName)
+      && !!(AppState.tathbeetState && AppState.tathbeetState.isCleared && getSurahTathbeetProgress(sName).isFinished);
+    const canShowConsolidationBtn = isSurahCompleted100
+      && !isFinalSurahAlreadyConsolidated
+      && surahStatus !== 'new'
+      && surahStatus !== 'consolidated'
+      && surahStatus !== 'finished';
 
     if (typeLabelEl) typeLabelEl.textContent = 'السورة المقررة';
     nameEl.textContent = `سورة ${sName}`;
@@ -1211,11 +1236,11 @@
       statusTextEl.innerHTML = `سورة ${esc(sName)} — تم حفظ <strong>${current}</strong> آية`;
     }
     if (quickButtonsRow) {
-      quickButtonsRow.hidden = (current >= total);
-      quickButtonsRow.style.display = (current >= total) ? 'none' : 'flex';
+      quickButtonsRow.hidden = isSurahCompleted100;
+      quickButtonsRow.style.display = isSurahCompleted100 ? 'none' : 'flex';
     }
     if (exitConsWrap) exitConsWrap.hidden = true;
-    if (completionRow) completionRow.style.display = 'flex';
+    setConsolidationBtnVisible(canShowConsolidationBtn);
   }
 
   function getNextSurahInfo(currentSurahName) {
@@ -3135,10 +3160,13 @@
       const curVerse = parseInt(AppState.surahConfig && AppState.surahConfig.currentVerse, 10) || 0;
       const totVerses = parseInt(AppState.surahConfig && AppState.surahConfig.totalVerses, 10) || curSurahObj.verses || 1;
 
-      if (!AppState.surahConfig) AppState.surahConfig = defaultSurahConfig();
-      if (curVerse >= totVerses) {
-        AppState.surahConfig.status = 'ready_for_tathbeet';
+      if (totVerses <= 0 || curVerse < totVerses) {
+        if (typeof showToast === 'function') showToast('أكمل حفظ جميع آيات السورة أولاً قبل بدء التثبيت');
+        return;
       }
+
+      if (!AppState.surahConfig) AppState.surahConfig = defaultSurahConfig();
+      AppState.surahConfig.status = 'ready_for_tathbeet';
       AppState.isConsolidationMode = true;
       if (!AppState.tathbeetState) AppState.tathbeetState = {};
       AppState.tathbeetState.activeSurah = curSurahName;
