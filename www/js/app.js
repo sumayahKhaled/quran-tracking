@@ -1192,8 +1192,9 @@
     AppState.tathbeetState.consolidationCompletedDate = '';
     AppState.tathbeetState.consolidationCompletedSurah = '';
 
+    const normalizeCleanName = (nm) => String(nm || '').replace(/^سورة\s+/, '').trim();
     const curConfigName = AppState.surahConfig && AppState.surahConfig.name;
-    const shouldAdvanceCard = (!curConfigName || curConfigName === sName);
+    const shouldAdvanceCard = (!curConfigName || normalizeCleanName(curConfigName) === normalizeCleanName(sName));
     const nextSurahObj = getNextSurahInfo(sName);
 
     if (shouldAdvanceCard && nextSurahObj) {
@@ -1269,13 +1270,18 @@
   }
 
   let _runningDailyPhaseSync = false;
-  // فحص الانتقال التلقائي في اليوم التالي لإتمام الحفظ أو إتمام التثبيت
-  function syncDailyPhaseTransitions() {
+  // فحص الانتقال التلقائي عند فتح التطبيق أو تغيير اليوم في شريط الأيام
+  function checkAutoDayTransitions(targetDateStr) {
     if (_runningDailyPhaseSync) return false;
     _runningDailyPhaseSync = true;
     let changed = false;
     try {
-      const todayDateStr = getTodayDateString();
+      const realTodayStr = getTodayDateString();
+      const baseTarget = String(targetDateStr || AppState.selectedDate || realTodayStr).trim() || realTodayStr;
+      const effectiveDateStr = (baseTarget >= realTodayStr)
+        ? baseTarget
+        : ((AppState.selectedDate && AppState.selectedDate > realTodayStr) ? AppState.selectedDate : realTodayStr);
+
       const c = AppState.surahConfig;
       const ts = AppState.tathbeetState;
 
@@ -1289,15 +1295,37 @@
         storedMemDate = localStorage.getItem('seraj_surah_memorized_date') || '';
       } catch (_) { }
 
-      const consDoneDate = String((c && c.consolidationCompletedDate) || (ts && ts.consolidationCompletedDate) || storedConsDate || '').trim();
-      const consDoneSurah = String((c && c.consolidationCompletedSurah) || (ts && ts.consolidationCompletedSurah) || storedConsSurah || getActiveTathbeetSurahName() || (c && c.name) || '').trim();
+      let consDoneDate = String((c && c.consolidationCompletedDate) || (ts && ts.consolidationCompletedDate) || storedConsDate || '').trim();
+      let consDoneSurah = String((c && c.consolidationCompletedSurah) || (ts && ts.consolidationCompletedSurah) || storedConsSurah || getActiveTathbeetSurahName() || (c && c.name) || '').trim();
 
-      if (consDoneDate && todayDateStr > consDoneDate) {
+      if (AppState.isConsolidationMode && consDoneSurah) {
+        const tProgCheck = getSurahTathbeetProgress(consDoneSurah);
+        if (tProgCheck && tProgCheck.isFinished) {
+          if (!consDoneDate) {
+            const logs = AppState.dailyLogs || {};
+            const completedLogDates = Object.keys(logs).filter(d => {
+              const lg = logs[d];
+              return lg && lg.isConsolidationSession && lg.consolidationSnapshot && lg.consolidationSnapshot.percent >= 100;
+            }).sort();
+            consDoneDate = completedLogDates.length ? completedLogDates[completedLogDates.length - 1] : realTodayStr;
+          }
+          if (effectiveDateStr <= consDoneDate && c) {
+            if (c.status !== 'consolidation_completed' || !c.consolidationCompletedDate) {
+              c.status = 'consolidation_completed';
+              c.consolidationCompletedDate = consDoneDate;
+              c.consolidationCompletedSurah = tProgCheck.surahName;
+            }
+          }
+        }
+      }
+
+      const isConsCompletedState = !!(consDoneDate || (c && c.status === 'consolidation_completed'));
+      if (isConsCompletedState && consDoneDate && effectiveDateStr > consDoneDate) {
         finalizeSurahAdvanceToNextSurah(consDoneSurah, { silent: true });
         changed = true;
       }
 
-      // 2. الانتقال إلى وضع تثبيت السورة في اليوم التالي لإتمام حفظ السورة 100%
+      // 2. الانتقال إلى وضع تثبيت السورة بالأرباع في اليوم التالي لإتمام حفظ السورة 100%
       const refreshedC = AppState.surahConfig;
       const refreshedTs = AppState.tathbeetState;
       const tot = Math.max(0, parseInt(refreshedC && refreshedC.totalVerses, 10) || 0);
@@ -1309,11 +1337,12 @@
         refreshedC &&
         !refreshedC.consolidationPausedManual &&
         !refreshedC.consolidationCompletedDate &&
+        refreshedC.status !== 'consolidation_completed' &&
         tot > 0 &&
         cur === tot &&
         isReadyForConsolidationStatus(refreshedC.status) &&
         memDate &&
-        todayDateStr > memDate
+        effectiveDateStr > memDate
       ) {
         if (activateConsolidationModeForSurah(refreshedC.name, { silent: true })) {
           changed = true;
@@ -1331,6 +1360,8 @@
     }
     return changed;
   }
+  const syncDailyPhaseTransitions = checkAutoDayTransitions;
+  window.checkAutoDayTransitions = checkAutoDayTransitions;
 
   // إتمام تثبيت السورة وتسجيل تاريخ الإتمام للانتقال للسورة الجديدة في اليوم التالي
   function completeSurahConsolidationAndAdvance(surahIdOrName) {
@@ -1375,6 +1406,7 @@
       if (isActiveTrackConsolidation) {
         if (!AppState.surahConfig) AppState.surahConfig = defaultSurahConfig();
         AppState.isConsolidationMode = true;
+        AppState.surahConfig.status = 'consolidation_completed';
         AppState.surahConfig.consolidationCompletedDate = todayDateStr;
         AppState.surahConfig.consolidationCompletedSurah = sName;
         AppState.surahConfig.consolidationPausedManual = false;
@@ -1516,7 +1548,11 @@
         (AppState.tathbeetState && AppState.tathbeetState.consolidationCompletedDate) ||
         ''
       ).trim();
-      const isConsCompletedToday = !!(tProg.isFinished && consDoneDate && todayDateStr === consDoneDate);
+      const activeViewDateStr = String(AppState.selectedDate || todayDateStr).trim();
+      const isConsCompletedToday = !!(
+        tProg.isFinished &&
+        (config.status === 'consolidation_completed' || (consDoneDate && (todayDateStr === consDoneDate || activeViewDateStr === consDoneDate)))
+      );
 
       if (isConsCompletedToday) {
         const nextSurah = getNextSurahInfo(tProg.surahName);
@@ -2070,11 +2106,15 @@
   function renderManualConsolidations() {
     const container = document.getElementById('manualConsolidationContainer');
     if (!container) return;
-    if (!AppState.manualConsolidations || AppState.manualConsolidations.length === 0) {
+    if (AppState.isConsolidationMode || !AppState.manualConsolidations || AppState.manualConsolidations.length === 0) {
+      container.hidden = true;
+      container.setAttribute('hidden', '');
       container.style.display = 'none';
       container.innerHTML = '';
       return;
     }
+    container.hidden = false;
+    container.removeAttribute('hidden');
     container.style.display = 'block';
     container.innerHTML = AppState.manualConsolidations.map(item => `
       <div class="check-row-item review-portion-card" style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; border:1px solid var(--border-light); border-radius:8px; padding:8px 12px; background:var(--bg-subtle);">
@@ -2538,6 +2578,9 @@
           if (AppState.surahConfig && AppState.surahConfig.consolidationCompletedDate) {
             AppState.surahConfig.consolidationCompletedDate = null;
             AppState.surahConfig.consolidationCompletedSurah = null;
+            if (AppState.surahConfig.status === 'consolidation_completed') {
+              AppState.surahConfig.status = 'ready_for_consolidation';
+            }
           }
           if (AppState.tathbeetState && AppState.tathbeetState.consolidationCompletedDate) {
             AppState.tathbeetState.consolidationCompletedDate = '';
@@ -2564,12 +2607,43 @@
 
   function renderDailyChecklist() {
     const log = getCurrentDailyLog();
+    const isConsOnly = !!AppState.isConsolidationMode;
+
+    // عزل تام لوضع تثبيت السورة بالأرباع: إظهار أرباع التثبيت فقط وإخفاء وتفريغ المهام العادية
+    const memoListEl = document.getElementById('dailyMemoTasksList');
+    const consListEl = document.getElementById('dailyConsolidationTasksList');
+    const reviewListEl = document.getElementById('dailyReviewTasksList');
+    const manualConsEl = document.getElementById('manualConsolidationContainer');
+    const customListEl = document.getElementById('customTasksList');
+
+    renderHomeConsolidationTasks(log);
+
+    if (isConsOnly) {
+      [memoListEl, consListEl, reviewListEl, manualConsEl, customListEl].forEach(el => {
+        if (!el) return;
+        el.hidden = true;
+        el.setAttribute('hidden', '');
+        el.style.display = 'none';
+        el.innerHTML = '';
+      });
+      renderDynamicVisibility();
+      renderMissed(log);
+      renderMilestoneSummary(log);
+      renderDateScroller();
+      return;
+    }
+
+    [memoListEl, consListEl, reviewListEl, customListEl].forEach(el => {
+      if (!el) return;
+      el.hidden = false;
+      el.removeAttribute('hidden');
+      el.style.display = '';
+    });
 
     // 1. مهام الحفظ الجديد الديناميكية
     renderDynamicSectionTasks('dailyMemoTasksList', getCustomDailyTasks('memo'), log);
 
-    // 2. مهام التثبيت (الأرباع المعزولة في وضع التثبيت + مهام التثبيت اليومية العادية)
-    renderHomeConsolidationTasks(log);
+    // 2. مهام التثبيت اليومية العادية
     const prevQuarterCtx = getPrevSurahQuarterContext(log);
     renderDynamicSectionTasks('dailyConsolidationTasksList', getCustomDailyTasks('consolidation'), log, { prevQuarterCtx });
 
@@ -2750,9 +2824,14 @@
         `;
 
         btn.addEventListener('click', () => {
-          triggerHaptic(15);
-          AppState.selectedDate = dateString;
-          renderAll();
+          if (typeof window.selectCalendarDay === 'function') {
+            window.selectCalendarDay(dateString);
+          } else {
+            triggerHaptic(15);
+            AppState.selectedDate = dateString;
+            checkAutoDayTransitions(dateString);
+            renderAll();
+          }
         });
 
         scroller.appendChild(btn);
@@ -3357,9 +3436,19 @@
   window.showSettingsSubpage = showSettingsSubpage;
   window.hideSettingsSubpages = hideSettingsSubpages;
 
+  function selectCalendarDay(dateString) {
+    triggerHaptic(15);
+    AppState.selectedDate = dateString;
+    if (typeof checkAutoDayTransitions === 'function') {
+      checkAutoDayTransitions(dateString);
+    }
+    renderAll();
+  }
+  window.selectCalendarDay = selectCalendarDay;
+
   function renderAll() {
-    if (typeof syncDailyPhaseTransitions === 'function') {
-      syncDailyPhaseTransitions();
+    if (typeof checkAutoDayTransitions === 'function') {
+      checkAutoDayTransitions(AppState.selectedDate);
     }
     renderSurahCard();
     renderDailyChecklist();
@@ -4770,7 +4859,7 @@
           }
         } catch (_) { }
         if (!recoveredNormal && p.surahConfig.status !== 'memorizing' && tot > 0 && cur >= tot) {
-          if (!isReadyForConsolidationStatus(p.surahConfig.status)) {
+          if (!isReadyForConsolidationStatus(p.surahConfig.status) && p.surahConfig.status !== 'consolidation_completed' && p.surahConfig.status !== 'consolidated') {
             AppState.surahConfig.status = 'ready_for_consolidation';
           }
           if (!localStorage.getItem('seraj_active_tathbeet_surah') && localStorage.getItem('seraj_tathbeet_cleared') !== 'true') {
@@ -4934,8 +5023,8 @@
       }
     } catch (_) { }
 
-    if (typeof syncDailyPhaseTransitions === 'function') {
-      syncDailyPhaseTransitions();
+    if (typeof checkAutoDayTransitions === 'function') {
+      checkAutoDayTransitions(AppState.selectedDate);
     }
   }
 
@@ -4980,7 +5069,7 @@
     let completionChanged = false;
 
     if (tot > 0 && cur >= tot) {
-      if (!AppState.isConsolidationMode && !c.consolidationCompletedDate) {
+      if (!AppState.isConsolidationMode && !c.consolidationCompletedDate && c.status !== 'consolidation_completed') {
         if (!c.surahMemorizedDate) {
           c.surahMemorizedDate = todayDateStr;
           c.consolidationPausedManual = false;
@@ -5005,7 +5094,7 @@
         c.consolidationPausedManual = false;
         completionChanged = true;
       }
-      if (isReadyForConsolidationStatus(c.status) || c.status === 'consolidated') {
+      if (isReadyForConsolidationStatus(c.status) || c.status === 'consolidation_completed' || c.status === 'consolidated') {
         c.status = cur > 0 ? 'in_progress' : 'new';
         completionChanged = true;
       }
@@ -5024,7 +5113,7 @@
         if (prof && prof.currentTarget) {
           prof.currentTarget.currentVerse = cur;
           if (c.status) {
-            prof.currentTarget.status = (c.status === 'ready_for_consolidation') ? 'ready_for_tathbeet' : c.status;
+            prof.currentTarget.status = (c.status === 'ready_for_consolidation' || c.status === 'consolidation_completed') ? 'ready_for_tathbeet' : c.status;
           }
           prof.currentTarget.surahMemorizedDate = c.surahMemorizedDate || null;
           prof.currentTarget.consolidationCompletedDate = c.consolidationCompletedDate || null;
@@ -5044,6 +5133,10 @@
   // ---------- عدم الإنجاز ----------
   function renderMissed(log) {
     const card = $('missedCard'); if (!card) return;
+    if (AppState.isConsolidationMode) {
+      card.style.display = 'none';
+      return;
+    }
     const routine = getSelectedDayRoutine(), act = activeKeys(routine), m = log.missed;
     card.style.display = act.length ? 'block' : 'none';
     document.querySelectorAll('#missedChips .missed-chip').forEach(chip => {
@@ -8112,6 +8205,16 @@
     showToast('أنت الحين بدون إنترنت');
   });
 
+  function initDashboard() {
+    if (typeof checkAutoDayTransitions === 'function') {
+      checkAutoDayTransitions(AppState.selectedDate);
+    }
+    populateSettingsForm();
+    if (typeof initUnifiedPlanSettings === 'function') initUnifiedPlanSettings();
+    renderAll();
+  }
+  window.initDashboard = initDashboard;
+
   // --- INITIALIZATION ---
   window.addEventListener('DOMContentLoaded', async () => {
     populateSurahSelectDropdown();
@@ -8132,9 +8235,7 @@
     attachExtraListeners();
     attachAuthListeners();
     resetState();
-    populateSettingsForm();
-    if (typeof initUnifiedPlanSettings === 'function') initUnifiedPlanSettings();
-    renderAll();
+    initDashboard();
 
     const svc = window.quranStorage || { getLocalData: () => null, saveToCloud: () => { }, uid: null };
     const isExplicitSignOut = localStorage.getItem('quran_explicit_sign_out') === 'true';
@@ -8153,8 +8254,7 @@
       }
       const cachedData = svc.getLocalData();
       if (cachedData) applyPayload(cachedData);
-      populateSettingsForm();
-      renderAll();
+      initDashboard();
       setAuthState('in');
 
     }
@@ -8165,8 +8265,7 @@
       if (cachedData) {
         resetState();
         applyPayload(cachedData);
-        populateSettingsForm();
-        renderAll();
+        initDashboard();
         setAuthState('in');
 
         showToast('وضع أوفلاين، حمّلنا بياناتك المحفوظة على جهازك');
@@ -8184,8 +8283,7 @@
         resetState();
         const data = (svc && typeof svc.getLocalData === 'function') ? svc.getLocalData() : null;
         if (data) applyPayload(data);
-        populateSettingsForm();
-        renderAll();
+        initDashboard();
         setAuthState('in');
 
       } else {
@@ -8398,7 +8496,7 @@
         : (prof && prof.currentTarget ? prof.currentTarget.currentVerse : 0));
     const currentVerse = Math.max(0, parseInt(rawVerse, 10) || 0);
 
-    const isCompletedStatus = (isReadyForConsolidationStatus(status) || status === 'completed' || status === 'consolidated');
+    const isCompletedStatus = (isReadyForConsolidationStatus(status) || status === 'consolidation_completed' || status === 'completed' || status === 'consolidated');
     const reachedEnd = (totalVerses > 0 && currentVerse >= totalVerses && status !== 'new');
     const isCompleted = isCompletedStatus || reachedEnd;
 

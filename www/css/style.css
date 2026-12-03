@@ -15107,7 +15107,14 @@ body.is-consolidation-mode #sectionWeeklyExamCard,
 body.is-consolidation-mode #sectionWeeklyTestCard,
 body.is-consolidation-mode #prevPagesCard,
 body.is-consolidation-mode #restDayCard,
-body.is-consolidation-mode #dailyConsolidationTasksList {
+body.is-consolidation-mode #dailyMemoTasksList,
+body.is-consolidation-mode #dailyConsolidationTasksList,
+body.is-consolidation-mode #dailyReviewTasksList,
+body.is-consolidation-mode #manualConsolidationContainer,
+body.tathbeet-active-mode #manualConsolidationContainer,
+body.is-consolidation-mode #carryOverReviewsContainer,
+body.is-consolidation-mode #missedCard,
+body.tathbeet-active-mode #missedCard {
   display: none !important;
 }
 
