@@ -8919,7 +8919,7 @@ body.drawer-open-lock {
   flex-direction: row !important;
   justify-content: center !important;
   align-items: center !important;
-  gap: clamp(2.5px, 0.9cqw, 5px);
+  gap: clamp(3px, 0.9cqw, 6px) !important;
   width: 100% !important;
   height: calc(100% / 15) !important;
   min-height: calc(100% / 15) !important;
@@ -8953,15 +8953,15 @@ body.drawer-open-lock {
   height: 100% !important;
   white-space: nowrap !important;
   flex-wrap: nowrap !important;
-  gap: clamp(2.5px, 0.9cqw, 5px);
-  word-spacing: normal;
-  letter-spacing: 0;
+  gap: clamp(3px, 0.9cqw, 6px) !important;
+  word-spacing: normal !important;
+  letter-spacing: 0 !important;
 }
 
 .qcf-line.qcf-line-center .qcf-line-inner {
   width: auto !important;
   justify-content: center !important;
-  gap: clamp(2.5px, 0.9cqw, 5px);
+  gap: clamp(3px, 0.9cqw, 6px) !important;
 }
 
 /* ==========================================================================
@@ -9093,7 +9093,7 @@ body.drawer-open-lock {
     flex-direction: row !important;
     justify-content: center !important;
     align-items: center !important;
-    gap: clamp(2.5px, 0.9cqw, 5px) !important;
+    gap: clamp(3px, 0.9cqw, 6px) !important;
     word-spacing: normal !important;
     letter-spacing: 0 !important;
   }
@@ -9101,12 +9101,14 @@ body.drawer-open-lock {
   .qcf-line-inner {
     width: auto !important;
     justify-content: center !important;
-    gap: clamp(2.5px, 0.9cqw, 5px) !important;
+    gap: clamp(3px, 0.9cqw, 6px) !important;
+    word-spacing: normal !important;
+    letter-spacing: 0 !important;
   }
 
   .qcf-line-inner .ayah-container,
   .qcf-line-inner .ayah-highlight {
-    gap: clamp(2.5px, 0.9cqw, 5px) !important;
+    gap: clamp(3px, 0.9cqw, 6px) !important;
   }
 }
 
@@ -9302,11 +9304,11 @@ body.drawer-open-lock {
   flex-direction: row !important;
   align-items: center !important;
   justify-content: center !important;
-  gap: clamp(2.5px, 0.9cqw, 5px);
-  word-spacing: normal;
-  letter-spacing: 0;
+  gap: clamp(3px, 0.9cqw, 6px) !important;
+  word-spacing: normal !important;
+  letter-spacing: 0 !important;
   padding: 2px 3px !important;
-  margin: 0 -1px !important;
+  margin: 0 -3px !important;
   box-sizing: border-box;
   border-radius: 5px;
   white-space: nowrap !important;
@@ -14711,9 +14713,9 @@ mark.diff-word-other {
 .mushaf-thematic-mode .ayah-container {
   position: relative;
   height: 100% !important;
-  gap: clamp(2.5px, 0.9cqw, 5px);
+  gap: clamp(3px, 0.9cqw, 6px) !important;
   padding: 1px 3px !important;
-  margin: 0 -1px !important;
+  margin: 0 -3px !important;
   box-sizing: border-box;
   border-radius: 0 !important;
   background-color: transparent !important;

@@ -5746,15 +5746,22 @@
         if (!target) return;
 
         // توحيد التوسيط وتباعد الكلمات المحكوم عبر CSS دون تمديد space-between
+        line.style.justifyContent = '';
+        line.style.gap = '';
+        line.style.wordSpacing = '';
+        line.style.letterSpacing = '';
         target.style.transform = '';
         target.style.transformOrigin = '';
         target.style.width = '';
         target.style.justifyContent = '';
         target.style.gap = '';
+        target.style.wordSpacing = '';
+        target.style.letterSpacing = '';
         const containers = target.querySelectorAll('.ayah-container, .ayah-highlight');
         containers.forEach(c => {
           c.style.gap = '';
           c.style.width = '';
+          c.style.justifyContent = '';
         });
 
         line.classList.add('qcf-line-center');
@@ -6126,7 +6133,7 @@
       }
 
       const lineRow = document.createElement('div');
-      lineRow.className = 'qcf-line';
+      lineRow.className = 'qcf-line qcf-line-center';
       lineRow.setAttribute('data-line', l);
       const lastW = lineWords[lineWords.length - 1];
       if (lastW && lastW.char_type_name === 'end') {
@@ -6138,9 +6145,6 @@
         if (sObj && lastA === sObj.verses) {
           lineRow.setAttribute('data-surah-end', 'true');
         }
-      }
-      if (pageNum === 1 || pageNum === 2) {
-        lineRow.classList.add('qcf-line-center');
       }
 
       const rowTone = lineTone[l];
